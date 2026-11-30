@@ -210,6 +210,19 @@ export const api = {
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return apiRequest(`/contacts${suffix}`);
   },
+  createContact: (payload: {
+    name: string;
+    phone: string;
+    email?: string;
+    stage?: string;
+    tags?: string[];
+    origin?: string;
+    lgpdConsent?: boolean;
+  }) =>
+    apiRequest('/contacts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   patchContact: (contactId: string, patch: Record<string, unknown>) =>
     apiRequest(`/contacts/${contactId}`, {
       method: 'PATCH',

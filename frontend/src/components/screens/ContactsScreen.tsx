@@ -3,16 +3,18 @@ import {
   Download,
   FileSpreadsheet,
   MessageSquare,
+  Plus,
   Search,
   ShieldAlert,
   ShieldCheck,
   Upload,
+  UserPlus,
   UserX,
   X,
 } from 'lucide-react';
 import { useFoclient } from '../../context/FoclientContext';
 import { api } from '../../services/api';
-import { Contact } from '../../types/foclient';
+import { Contact, CrmStage } from '../../types/foclient';
 import {
   exportContactsToCSV,
   filterContacts,
@@ -46,13 +48,71 @@ export function ContactsScreen() {
     openContactInChat,
     anonymizeContact,
     importSimulatedCsvContacts,
+    createContact,
   } = useFoclient();
 
   const [query, setQuery] = useState('');
   const [tagFilter, setTagFilter] = useState('todas');
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [newContactModalOpen, setNewContactModalOpen] = useState(false);
   const [anonymizeTarget, setAnonymizeTarget] = useState<Contact | null>(null);
   const [csvFileName, setCsvFileName] = useState('leads_novembro_2026.csv');
+
+  // Form state para novo cliente
+  const [newName, setNewName] = useState('');
+  const [newPhone, setNewPhone] = useState('');
+  const [newEmail, setNewEmail] = useState('');
+  const [newStage, setNewStage] = useState<CrmStage>('novo_lead');
+  const [newTagInput, setNewTagInput] = useState('');
+  const [newOrigin, setNewOrigin] = useState('Cadastro Manual');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const resetNewContactForm = () => {
+    setNewName('');
+    setNewPhone('');
+    setNewEmail('');
+    setNewStage('novo_lead');
+    setNewTagInput('');
+    setNewOrigin('Cadastro Manual');
+    setIsSubmitting(false);
+  };
+
+  const handleOpenNewContactModal = () => {
+    resetNewContactForm();
+    setNewContactModalOpen(true);
+  };
+
+  const handleCloseNewContactModal = () => {
+    resetNewContactForm();
+    setNewContactModalOpen(false);
+  };
+
+  const handleSaveContact = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newName.trim() || !newPhone.trim()) return;
+
+    try {
+      setIsSubmitting(true);
+      const tags = newTagInput
+        .split(',')
+        .map((t) => t.trim())
+        .filter((t) => t.length > 0);
+
+      await createContact({
+        name: newName.trim(),
+        phone: newPhone.trim(),
+        email: newEmail.trim() || undefined,
+        stage: newStage,
+        tags,
+        origin: newOrigin || 'Cadastro Manual',
+        lgpdConsent: true,
+      });
+
+      handleCloseNewContactModal();
+    } catch {
+      setIsSubmitting(false);
+    }
+  };
 
   const allTags = useMemo(() => {
     const set = new Set<string>();
@@ -103,6 +163,14 @@ export function ContactsScreen() {
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleOpenNewContactModal}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition-colors whitespace-nowrap"
+          >
+            <UserPlus className="w-3.5 h-3.5" />
+            <span>Cadastrar Cliente</span>
+          </button>
           <button
             type="button"
             onClick={() => setImportModalOpen(true)}
@@ -389,6 +457,155 @@ export function ContactsScreen() {
                 Confirmar Anonimização
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal / Formulário Cadastrar Cliente */}
+      {newContactModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Cadastrar Novo Cliente"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-[1px]"
+          onClick={handleCloseNewContactModal}
+        >
+          <div
+            className="w-full max-w-lg rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                  <UserPlus className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Cadastrar Novo Cliente
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Preencha as informações do cliente para cadastrar na base da empresa
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleCloseNewContactModal}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveContact} className="mt-4 space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Nome Completo <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="Ex: João da Silva"
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    WhatsApp / Telefone <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={newPhone}
+                    onChange={(e) => setNewPhone(e.target.value)}
+                    placeholder="Ex: +55 (11) 99876-5432"
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    E-mail
+                  </label>
+                  <input
+                    type="email"
+                    value={newEmail}
+                    onChange={(e) => setNewEmail(e.target.value)}
+                    placeholder="Ex: cliente@email.com"
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Etapa Inicial no Funil CRM
+                  </label>
+                  <select
+                    value={newStage}
+                    onChange={(e) => setNewStage(e.target.value as CrmStage)}
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="novo_lead">Novo Lead</option>
+                    <option value="qualificado_ia">Qualificado pela IA</option>
+                    <option value="proposta_enviada">Proposta Enviada</option>
+                    <option value="aguardando_pagamento">Aguardando Pagamento</option>
+                    <option value="ganho">Ganho</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Origem
+                  </label>
+                  <input
+                    type="text"
+                    value={newOrigin}
+                    onChange={(e) => setNewOrigin(e.target.value)}
+                    placeholder="Ex: Indicação, WhatsApp Direto, Site"
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Tags (separadas por vírgula)
+                </label>
+                <input
+                  type="text"
+                  value={newTagInput}
+                  onChange={(e) => setNewTagInput(e.target.value)}
+                  placeholder="Ex: VIP, Implante, Campanha"
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                />
+              </div>
+
+              {/* Botões Salvar e Cancelar */}
+              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={handleCloseNewContactModal}
+                  disabled={isSubmitting}
+                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold shadow-sm transition-colors"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>{isSubmitting ? 'Salvando...' : 'Salvar'}</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

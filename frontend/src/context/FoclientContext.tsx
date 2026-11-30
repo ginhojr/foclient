@@ -99,6 +99,15 @@ interface FoclientContextValue {
   }) => void;
 
   // Contacts & LGPD
+  createContact: (payload: {
+    name: string;
+    phone: string;
+    email?: string;
+    stage?: CrmStage;
+    tags?: string[];
+    origin?: string;
+    lgpdConsent?: boolean;
+  }) => Promise<void>;
   anonymizeContact: (contactId: string) => void;
   importSimulatedCsvContacts: (
     rows: { name: string; phone: string; email: string; tag: string }[]
@@ -692,6 +701,30 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const createContact = async (payload: {
+    name: string;
+    phone: string;
+    email?: string;
+    stage?: CrmStage;
+    tags?: string[];
+    origin?: string;
+    lgpdConsent?: boolean;
+  }) => {
+    try {
+      const res = await api.createContact(payload);
+      if (res.contact) {
+        updateActiveTenant((tenant) => ({
+          ...tenant,
+          contacts: [res.contact, ...tenant.contacts],
+        }));
+        showToast(`Cliente "${payload.name}" cadastrado com sucesso!`);
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Erro ao cadastrar cliente.');
+      throw err;
+    }
+  };
+
   const anonymizeContact = async (contactId: string) => {
     updateActiveTenant((tenant) => ({
       ...tenant,
@@ -864,6 +897,7 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
         toggleContactTag,
         moveDeal,
         createDeal,
+        createContact,
         anonymizeContact,
         importSimulatedCsvContacts,
         updateAgentConfig,
