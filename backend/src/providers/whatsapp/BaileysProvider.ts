@@ -3,7 +3,7 @@ import path from 'path';
 import makeWASocket, {
   Browsers,
   DisconnectReason,
-  fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   useMultiFileAuthState,
   WASocket,
 } from '@whiskeysockets/baileys';
@@ -33,11 +33,34 @@ interface TenantSessionRuntime {
   status: ConnectionState;
   qrCodeDataUrl: string | null;
   phoneNumber: string | null;
+  reconnectAttempts: number;
+  reconnectTimer: ReturnType<typeof setTimeout> | null;
+  hadCredsBeforeConnect: boolean;
   sentExternalIds: Set<string>;
   jidByNormalizedPhone: Map<string, string>;
 }
 
 const silentLogger = pino({ level: 'silent' });
+let cachedWaVersion: { version: [number, number, number]; fetchedAt: number } | null = null;
+
+async function resolveLiveWaVersion(): Promise<[number, number, number]> {
+  if (cachedWaVersion && Date.now() - cachedWaVersion.fetchedAt < 60 * 60 * 1000) {
+    return cachedWaVersion.version;
+  }
+  try {
+    const latest = await fetchLatestWaWebVersion({});
+    if (Array.isArray(latest?.version) && latest.version.length === 3) {
+      cachedWaVersion = {
+        version: latest.version as [number, number, number],
+        fetchedAt: Date.now(),
+      };
+      return cachedWaVersion.version;
+    }
+  } catch {
+    // Fallback below
+  }
+  return [2, 3000, 1056633114];
+}
 
 export class BaileysProvider implements IWhatsAppProvider {
   public readonly providerType = 'BAILEYS' as const;
@@ -55,6 +78,9 @@ export class BaileysProvider implements IWhatsAppProvider {
         status: 'DISCONNECTED',
         qrCodeDataUrl: null,
         phoneNumber: null,
+        reconnectAttempts: 0,
+        reconnectTimer: null,
+        hadCredsBeforeConnect: false,
         sentExternalIds: new Set<string>(),
         jidByNormalizedPhone: new Map<string, string>(),
       };
@@ -118,18 +144,25 @@ export class BaileysProvider implements IWhatsAppProvider {
   public async connect(tenantId: string): Promise<WhatsAppStatusInfo> {
     const rt = this.getOrCreateRuntime(tenantId);
 
+    if (rt.reconnectTimer) {
+      clearTimeout(rt.reconnectTimer);
+      rt.reconnectTimer = null;
+    }
+
     if (rt.sock && (rt.status === 'CONNECTED' || rt.status === 'QR_READY')) {
       return this.getStatus(tenantId);
     }
 
     // Close stale socket if any
     if (rt.sock) {
+      const oldSock = rt.sock;
+      rt.sock = null;
       try {
-        rt.sock.end(undefined);
+        oldSock.ev.removeAllListeners('connection.update');
+        oldSock.end(undefined);
       } catch {
         // ignore
       }
-      rt.sock = null;
     }
 
     rt.status = 'CONNECTING';
@@ -144,23 +177,17 @@ export class BaileysProvider implements IWhatsAppProvider {
 
     const sessionDir = this.getSessionDir(tenantId);
     fs.mkdirSync(sessionDir, { recursive: true });
+    rt.hadCredsBeforeConnect = fs.existsSync(path.join(sessionDir, 'creds.json'));
 
     const { state, saveCreds } = await useMultiFileAuthState(sessionDir);
-
-    let version: [number, number, number] = [2, 3000, 1017531287];
-    try {
-      const latest = await fetchLatestBaileysVersion();
-      version = latest.version;
-    } catch {
-      // Use fallback WA version if offline/rate-limited
-    }
+    const version = await resolveLiveWaVersion();
 
     const sock = makeWASocket({
       version,
       auth: state,
       logger: silentLogger as any,
       printQRInTerminal: false,
-      browser: Browsers.ubuntu('FOCLIENT SaaS'),
+      browser: Browsers.ubuntu('Chrome'),
       syncFullHistory: false,
       markOnlineOnConnect: false,
     });
@@ -170,6 +197,7 @@ export class BaileysProvider implements IWhatsAppProvider {
     sock.ev.on('creds.update', saveCreds);
 
     sock.ev.on('connection.update', async (update) => {
+      if (rt.sock && rt.sock !== sock) return;
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
@@ -181,6 +209,7 @@ export class BaileysProvider implements IWhatsAppProvider {
           });
           rt.status = 'QR_READY';
           rt.qrCodeDataUrl = dataUrl;
+          rt.reconnectAttempts = 0;
           await this.syncInstanceDb(tenantId, 'QR_READY');
 
           emitToTenant(tenantId, 'whatsapp:qr', {
@@ -209,6 +238,7 @@ export class BaileysProvider implements IWhatsAppProvider {
         rt.status = 'CONNECTED';
         rt.qrCodeDataUrl = null;
         rt.phoneNumber = formattedPhone;
+        rt.reconnectAttempts = 0;
 
         await this.syncInstanceDb(tenantId, 'CONNECTED', formattedPhone);
         emitToTenant(tenantId, 'whatsapp:status', {
@@ -223,19 +253,39 @@ export class BaileysProvider implements IWhatsAppProvider {
 
       if (connection === 'close') {
         const statusCode = (lastDisconnect?.error as any)?.output?.statusCode;
-        const loggedOut = statusCode === DisconnectReason.loggedOut;
+        const isInvalidCreds =
+          statusCode === DisconnectReason.loggedOut ||
+          statusCode === DisconnectReason.badSession ||
+          statusCode === 405 ||
+          statusCode === 403;
+        const isQrExpired = statusCode === DisconnectReason.timedOut && rt.status === 'QR_READY';
 
         rt.sock = null;
         rt.qrCodeDataUrl = null;
 
-        if (loggedOut) {
-          rt.status = 'DISCONNECTED';
+        if (isInvalidCreds) {
+          cachedWaVersion = null; // Force fresh WA version lookup next time
+          const shouldRetryFreshQr = rt.hadCredsBeforeConnect && rt.reconnectAttempts < 1;
           rt.phoneNumber = null;
           try {
             fs.rmSync(sessionDir, { recursive: true, force: true });
           } catch {
             // ignore
           }
+
+          if (shouldRetryFreshQr) {
+            // Stale credentials from an unlinked phone: wipe and immediately generate a fresh QR!
+            rt.reconnectAttempts += 1;
+            rt.reconnectTimer = setTimeout(() => {
+              this.connect(tenantId).catch((err) =>
+                console.error('[BaileysProvider] Fresh QR retry error:', err)
+              );
+            }, 600);
+            return;
+          }
+
+          rt.status = 'DISCONNECTED';
+          rt.reconnectAttempts = 0;
           await this.syncInstanceDb(tenantId, 'DISCONNECTED', null);
           emitToTenant(tenantId, 'whatsapp:status', {
             tenantId,
@@ -245,13 +295,26 @@ export class BaileysProvider implements IWhatsAppProvider {
             provider: 'BAILEYS',
             engineName: 'Baileys Multi-Device WebSocket',
           });
+        } else if (isQrExpired || rt.reconnectAttempts >= 3) {
+          rt.status = 'DISCONNECTED';
+          rt.reconnectAttempts = 0;
+          await this.syncInstanceDb(tenantId, 'DISCONNECTED', rt.phoneNumber);
+          emitToTenant(tenantId, 'whatsapp:status', {
+            tenantId,
+            status: 'DISCONNECTED',
+            phoneNumber: rt.phoneNumber,
+            qrCode: null,
+            provider: 'BAILEYS',
+            engineName: 'Baileys Multi-Device WebSocket',
+          });
         } else if (rt.status !== 'DISCONNECTED') {
-          // Automatic reconnect on transient disconnect (e.g. right after QR scan pair!)
-          setTimeout(() => {
+          // Automatic reconnect on transient disconnect (e.g. 515 restartRequired right after QR scan!)
+          rt.reconnectAttempts += 1;
+          rt.reconnectTimer = setTimeout(() => {
             this.connect(tenantId).catch((err) =>
               console.error('[BaileysProvider] Reconnect error:', err)
             );
-          }, 1500);
+          }, 1200);
         }
       }
     });
@@ -319,12 +382,12 @@ export class BaileysProvider implements IWhatsAppProvider {
       }
     });
 
-    // Wait briefly (up to 2.5s) so if QR generates immediately we return it synchronously too!
+    // Wait up to 4.5s so QR Code (or auto-reconnect) is returned directly in the HTTP response too!
     await new Promise<void>((resolve) => {
       let elapsed = 0;
       const interval = setInterval(() => {
         elapsed += 200;
-        if (rt.status === 'QR_READY' || rt.status === 'CONNECTED' || elapsed >= 2400) {
+        if (rt.status === 'QR_READY' || rt.status === 'CONNECTED' || elapsed >= 4500) {
           clearInterval(interval);
           resolve();
         }
@@ -462,7 +525,11 @@ export class BaileysProvider implements IWhatsAppProvider {
 
       const aiResult = await generateAgentReply({
         tenantId,
+        conversationId: conversation.id,
         userMessage: content,
+        contactId: contact.id,
+        contactName: contact.name,
+        contactPhone: contact.phone,
         conversationHistory: history,
       });
 
@@ -550,23 +617,31 @@ export class BaileysProvider implements IWhatsAppProvider {
     const rt = this.sessions.get(tenantId);
     const sessionDir = this.getSessionDir(tenantId);
 
+    if (rt?.reconnectTimer) {
+      clearTimeout(rt.reconnectTimer);
+      rt.reconnectTimer = null;
+    }
+
     if (rt?.sock) {
+      const oldSock = rt.sock;
+      rt.sock = null;
       try {
-        await rt.sock.logout();
+        oldSock.ev.removeAllListeners('connection.update');
+        await oldSock.logout();
       } catch {
         try {
-          rt.sock.end(undefined);
+          oldSock.end(undefined);
         } catch {
           // ignore
         }
       }
-      rt.sock = null;
     }
 
     if (rt) {
       rt.status = 'DISCONNECTED';
       rt.qrCodeDataUrl = null;
       rt.phoneNumber = null;
+      rt.reconnectAttempts = 0;
     }
 
     try {

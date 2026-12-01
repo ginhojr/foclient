@@ -1,0 +1,728 @@
+import { AppointmentOrigin, AppointmentStatus, Prisma, ScheduleActorType } from '@prisma/client';
+import { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { recordAuditLog } from '../lib/audit';
+import { prisma } from '../lib/prisma';
+import { emitToTenant } from '../lib/socket';
+import { authenticate, requireRoles } from '../middlewares/auth';
+import {
+  cancelAppointment,
+  createAppointment,
+  ensureTenantScheduleDefaults,
+  getAvailableSlots,
+  listAppointments,
+  ScheduleActor,
+  ScheduleConflictError,
+  ScheduleValidationError,
+  softDeleteAppointment,
+  updateAppointment,
+} from '../services/schedule.service';
+import { processDueReminders } from '../services/schedule-notifications.service';
+
+const appointmentStatusEnum = z.enum([
+  'SCHEDULED',
+  'CONFIRMED',
+  'IN_PROGRESS',
+  'COMPLETED',
+  'CANCELLED',
+  'NO_SHOW',
+]);
+
+const appointmentOriginEnum = z.enum(['MANUAL', 'AI', 'WHATSAPP', 'WEBSITE']);
+
+const createAppointmentSchema = z.object({
+  contactId: z.string().uuid().nullable().optional(),
+  clientName: z.string().min(1).optional(),
+  clientPhone: z.string().optional().default(''),
+  serviceId: z.string().uuid().nullable().optional(),
+  serviceName: z.string().optional(),
+  professionalId: z.string().uuid().nullable().optional(),
+  unitId: z.string().uuid().nullable().optional(),
+  startAt: z.string().datetime({ offset: true }),
+  durationMinutes: z.coerce.number().int().min(5).max(480).optional(),
+  origin: appointmentOriginEnum.optional().default('MANUAL'),
+  status: appointmentStatusEnum.optional().default('SCHEDULED'),
+  notes: z.string().optional(),
+  internalNotes: z.string().optional(),
+});
+
+const updateAppointmentSchema = z.object({
+  contactId: z.string().uuid().nullable().optional(),
+  clientName: z.string().min(1).optional(),
+  clientPhone: z.string().optional(),
+  serviceId: z.string().uuid().nullable().optional(),
+  serviceName: z.string().optional(),
+  professionalId: z.string().uuid().nullable().optional(),
+  unitId: z.string().uuid().nullable().optional(),
+  startAt: z.string().datetime({ offset: true }).optional(),
+  durationMinutes: z.coerce.number().int().min(5).max(480).optional(),
+  status: appointmentStatusEnum.optional(),
+  notes: z.string().optional(),
+  internalNotes: z.string().optional(),
+});
+
+const rescheduleSchema = z.object({
+  startAt: z.string().datetime({ offset: true }),
+  professionalId: z.string().uuid().nullable().optional(),
+  unitId: z.string().uuid().nullable().optional(),
+  durationMinutes: z.coerce.number().int().min(5).max(480).optional(),
+});
+
+const statusSchema = z.object({
+  status: appointmentStatusEnum,
+});
+
+const cancelSchema = z.object({
+  reason: z.string().optional(),
+});
+
+const configUpdateSchema = z.object({
+  timezone: z.string().optional(),
+  businessHours: z.record(
+    z.string(),
+    z.object({
+      enabled: z.boolean(),
+      open: z.string(),
+      close: z.string(),
+      breakStart: z.string().optional(),
+      breakEnd: z.string().optional(),
+    })
+  ).optional(),
+  minAdvanceMinutes: z.coerce.number().int().min(0).max(10080).optional(),
+  slotIntervalMinutes: z.coerce.number().int().min(10).max(120).optional(),
+  bufferMinutes: z.coerce.number().int().min(0).max(120).optional(),
+  maxConcurrentPerSlot: z.coerce.number().int().min(1).max(50).optional(),
+  allowAiBooking: z.boolean().optional(),
+  allowAiReschedule: z.boolean().optional(),
+  allowAiCancel: z.boolean().optional(),
+  requireCancelAdvanceMinutes: z.coerce.number().int().min(0).max(10080).optional(),
+  reminderHoursBefore: z.array(z.coerce.number().int().min(1).max(168)).optional(),
+  sendConfirmationWhatsapp: z.boolean().optional(),
+  sendRescheduleWhatsapp: z.boolean().optional(),
+  sendCancelWhatsapp: z.boolean().optional(),
+});
+
+const unitSchema = z.object({
+  name: z.string().min(2),
+  address: z.string().optional().default(''),
+  phone: z.string().optional().default(''),
+  isActive: z.boolean().optional().default(true),
+});
+
+const professionalSchema = z.object({
+  name: z.string().min(2),
+  specialty: z.string().optional().default('Atendimento Geral'),
+  unitId: z.string().uuid().nullable().optional(),
+  email: z.string().optional().default(''),
+  phone: z.string().optional().default(''),
+  color: z.string().optional().default('#4f46e5'),
+  maxConcurrent: z.coerce.number().int().min(1).max(20).optional().default(1),
+  workingHours: z.record(z.string(), z.any()).nullable().optional(),
+  isActive: z.boolean().optional().default(true),
+});
+
+const serviceSchema = z.object({
+  name: z.string().min(2),
+  description: z.string().optional().default(''),
+  durationMinutes: z.coerce.number().int().min(5).max(480).default(45),
+  bufferMinutes: z.coerce.number().int().min(0).max(120).default(10),
+  price: z.coerce.number().min(0).default(0),
+  color: z.string().optional().default('#0ea5e9'),
+  isActive: z.boolean().optional().default(true),
+});
+
+const blockSchema = z.object({
+  title: z.string().min(2),
+  reason: z.string().optional().default('Indisponibilidade'),
+  professionalId: z.string().uuid().nullable().optional(),
+  unitId: z.string().uuid().nullable().optional(),
+  startAt: z.string().datetime({ offset: true }),
+  endAt: z.string().datetime({ offset: true }),
+  isAllDay: z.boolean().optional().default(false),
+});
+
+function buildActorFromRequest(request: any): ScheduleActor {
+  const role = request.user?.role;
+  const type: ScheduleActorType =
+    role === 'SUPER_ADMIN' || role === 'TENANT_ADMIN' ? 'OWNER' : 'STAFF';
+  return {
+    type,
+    userId: request.user?.sub ?? null,
+    name: request.user?.name ?? 'Usuário',
+    ipAddress: request.ip,
+  };
+}
+
+function handleScheduleError(err: any, reply: any) {
+  if (err instanceof ScheduleConflictError || err instanceof ScheduleValidationError) {
+    return reply.status(err.statusCode).send({
+      error: err.message,
+      alternatives: err.alternatives,
+    });
+  }
+  throw err;
+}
+
+export async function scheduleRoutes(app: FastifyInstance): Promise<void> {
+  // 1. BOOTSTRAP: Config + Units + Professionals + Services + Blocks + Appointments
+  app.get(
+    '/api/schedule/bootstrap',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['Agenda Inteligente'],
+        summary: 'Carrega configuração completa da agenda, recursos e compromissos do tenant',
+      },
+    },
+    async (request, reply) => {
+      const { startDate, endDate } = request.query as {
+        startDate?: string;
+        endDate?: string;
+      };
+
+      const defaults = await ensureTenantScheduleDefaults(request.tenantId);
+      const [blocks, appointments] = await Promise.all([
+        prisma.scheduleBlock.findMany({
+          where: { tenantId: request.tenantId },
+          orderBy: { startAt: 'asc' },
+        }),
+        listAppointments({
+          tenantId: request.tenantId,
+          startDate,
+          endDate,
+        }),
+      ]);
+
+      return reply.send({
+        config: defaults.config,
+        units: defaults.units,
+        professionals: defaults.professionals,
+        services: defaults.services,
+        blocks,
+        appointments,
+      });
+    }
+  );
+
+  // 2. AVAILABILITY SLOTS
+  app.get(
+    '/api/schedule/availability',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['Agenda Inteligente'],
+        summary: 'Calcula horários livres reais respeitando expediente, duração, bloqueios e conflitos',
+      },
+    },
+    async (request, reply) => {
+      const q = request.query as {
+        date?: string;
+        serviceId?: string;
+        durationMinutes?: string;
+        professionalId?: string;
+        unitId?: string;
+        excludeAppointmentId?: string;
+        ignoreMinAdvance?: string;
+      };
+
+      if (!q.date || !/^\d{4}-\d{2}-\d{2}$/.test(q.date)) {
+        return reply.status(400).send({ error: 'Informe a data no formato YYYY-MM-DD.' });
+      }
+
+      const result = await getAvailableSlots({
+        tenantId: request.tenantId,
+        date: q.date,
+        serviceId: q.serviceId || null,
+        durationMinutes: q.durationMinutes ? Number(q.durationMinutes) : undefined,
+        professionalId: q.professionalId || null,
+        unitId: q.unitId || null,
+        excludeAppointmentId: q.excludeAppointmentId || null,
+        ignoreMinAdvance: q.ignoreMinAdvance === 'true',
+      });
+
+      return reply.send(result);
+    }
+  );
+
+  // 3. APPOINTMENTS CRUD
+  app.get(
+    '/api/schedule/appointments',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['Agenda Inteligente'],
+        summary: 'Lista compromissos da agenda com filtros por data, profissional, unidade e status',
+      },
+    },
+    async (request, reply) => {
+      const q = request.query as {
+        startDate?: string;
+        endDate?: string;
+        professionalId?: string;
+        unitId?: string;
+        status?: AppointmentStatus;
+        origin?: AppointmentOrigin;
+        contactId?: string;
+      };
+
+      const appointments = await listAppointments({
+        tenantId: request.tenantId,
+        ...q,
+      });
+
+      return reply.send({ appointments });
+    }
+  );
+
+  app.post(
+    '/api/schedule/appointments',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['Agenda Inteligente'],
+        summary: 'Cria novo compromisso validando conflitos com transação e lock PostgreSQL',
+      },
+    },
+    async (request, reply) => {
+      const parsed = createAppointmentSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply
+          .status(400)
+          .send({ error: 'Dados do compromisso inválidos.', details: parsed.error.flatten() });
+      }
+
+      try {
+        const appointment = await createAppointment({
+          tenantId: request.tenantId,
+          ...parsed.data,
+          startAt: new Date(parsed.data.startAt),
+          actor: buildActorFromRequest(request),
+        });
+        return reply.status(201).send({ appointment });
+      } catch (err) {
+        return handleScheduleError(err, reply);
+      }
+    }
+  );
+
+  app.put(
+    '/api/schedule/appointments/:id',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['Agenda Inteligente'],
+        summary: 'Edita compromisso existente validando conflitos e registrando auditoria',
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const parsed = updateAppointmentSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply
+          .status(400)
+          .send({ error: 'Payload de atualização inválido.', details: parsed.error.flatten() });
+      }
+
+      try {
+        const appointment = await updateAppointment({
+          tenantId: request.tenantId,
+          appointmentId: id,
+          ...parsed.data,
+          startAt: parsed.data.startAt ? new Date(parsed.data.startAt) : undefined,
+          actor: buildActorFromRequest(request),
+        });
+        return reply.send({ appointment });
+      } catch (err) {
+        return handleScheduleError(err, reply);
+      }
+    }
+  );
+
+  app.patch(
+    '/api/schedule/appointments/:id/reschedule',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['Agenda Inteligente'],
+        summary: 'Reagenda data/hora do compromisso com aviso WhatsApp e sincronização real',
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const parsed = rescheduleSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Informe startAt válido em formato ISO.' });
+      }
+
+      try {
+        const appointment = await updateAppointment({
+          tenantId: request.tenantId,
+          appointmentId: id,
+          startAt: new Date(parsed.data.startAt),
+          professionalId: parsed.data.professionalId,
+          unitId: parsed.data.unitId,
+          durationMinutes: parsed.data.durationMinutes,
+          actor: buildActorFromRequest(request),
+        });
+        return reply.send({ appointment });
+      } catch (err) {
+        return handleScheduleError(err, reply);
+      }
+    }
+  );
+
+  app.patch(
+    '/api/schedule/appointments/:id/status',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['Agenda Inteligente'],
+        summary: 'Atualiza o status de um compromisso (Confirmado, Em atendimento, Concluído, etc.)',
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const parsed = statusSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Status inválido.' });
+      }
+
+      try {
+        const appointment = await updateAppointment({
+          tenantId: request.tenantId,
+          appointmentId: id,
+          status: parsed.data.status,
+          actor: buildActorFromRequest(request),
+        });
+        return reply.send({ appointment });
+      } catch (err) {
+        return handleScheduleError(err, reply);
+      }
+    }
+  );
+
+  app.post(
+    '/api/schedule/appointments/:id/cancel',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['Agenda Inteligente'],
+        summary: 'Cancela compromisso, libera horário para IA/painel e notifica cliente',
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const parsed = cancelSchema.safeParse(request.body ?? {});
+
+      try {
+        const appointment = await cancelAppointment({
+          tenantId: request.tenantId,
+          appointmentId: id,
+          reason: parsed.success ? parsed.data.reason : undefined,
+          actor: buildActorFromRequest(request),
+        });
+        return reply.send({ appointment });
+      } catch (err) {
+        return handleScheduleError(err, reply);
+      }
+    }
+  );
+
+  app.delete(
+    '/api/schedule/appointments/:id',
+    {
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
+      schema: {
+        tags: ['Agenda Inteligente'],
+        summary: 'Exclui compromisso com soft-delete auditado (restrito a Proprietário/Gestor)',
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const { reason } = (request.query as { reason?: string }) || {};
+
+      try {
+        const result = await softDeleteAppointment({
+          tenantId: request.tenantId,
+          appointmentId: id,
+          reason,
+          actor: buildActorFromRequest(request),
+        });
+        return reply.send(result);
+      } catch (err) {
+        return handleScheduleError(err, reply);
+      }
+    }
+  );
+
+  // 4. AUDIT & NOTIFICATIONS LOGS
+  app.get(
+    '/api/schedule/audit',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['Agenda Inteligente'],
+        summary: 'Lista histórico de auditoria das operações na agenda da empresa',
+      },
+    },
+    async (request, reply) => {
+      const { appointmentId } = request.query as { appointmentId?: string };
+      const audits = await prisma.appointmentAudit.findMany({
+        where: {
+          tenantId: request.tenantId,
+          ...(appointmentId ? { appointmentId } : {}),
+        },
+        include: {
+          appointment: {
+            select: { clientName: true, serviceName: true, startAt: true },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      });
+      return reply.send({ audits });
+    }
+  );
+
+  app.get(
+    '/api/schedule/notifications',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['Agenda Inteligente'],
+        summary: 'Lista log de confirmações, lembretes e avisos enviados via WhatsApp',
+      },
+    },
+    async (request, reply) => {
+      const notifications = await prisma.appointmentNotification.findMany({
+        where: { tenantId: request.tenantId },
+        include: {
+          appointment: {
+            select: { clientName: true, serviceName: true, startAt: true },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      });
+      return reply.send({ notifications });
+    }
+  );
+
+  app.post(
+    '/api/schedule/notifications/process',
+    {
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
+      schema: {
+        tags: ['Agenda Inteligente'],
+        summary: 'Aciona manualmente o processamento de lembretes pendentes vencidos',
+      },
+    },
+    async (request, reply) => {
+      const result = await processDueReminders(request.tenantId);
+      return reply.send(result);
+    }
+  );
+
+  // 5. SCHEDULE CONFIG (Owner / Manager only)
+  app.get(
+    '/api/schedule/config',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['Agenda Inteligente'],
+        summary: 'Obtém configurações de disponibilidade, lembretes e regras da IA da empresa',
+      },
+    },
+    async (request, reply) => {
+      const { config } = await ensureTenantScheduleDefaults(request.tenantId);
+      return reply.send({ config });
+    }
+  );
+
+  app.put(
+    '/api/schedule/config',
+    {
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
+      schema: {
+        tags: ['Agenda Inteligente'],
+        summary: 'Atualiza configurações de funcionamento, antecedência, lembretes e regras da IA',
+      },
+    },
+    async (request, reply) => {
+      const parsed = configUpdateSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply
+          .status(400)
+          .send({ error: 'Configurações inválidas.', details: parsed.error.flatten() });
+      }
+
+      await ensureTenantScheduleDefaults(request.tenantId);
+      const updated = await prisma.scheduleConfig.update({
+        where: { tenantId: request.tenantId },
+        data: {
+          ...parsed.data,
+          businessHours: parsed.data.businessHours
+            ? (parsed.data.businessHours as unknown as Prisma.InputJsonValue)
+            : undefined,
+        },
+      });
+
+      await recordAuditLog({
+        tenantId: request.tenantId,
+        userId: request.user?.sub,
+        action: 'SCHEDULE_CONFIG_UPDATED',
+        entity: 'schedule_configs',
+        entityId: updated.id,
+        ipAddress: request.ip,
+      });
+
+      emitToTenant(request.tenantId, 'schedule:config_updated', {
+        tenantId: request.tenantId,
+        config: updated,
+      });
+
+      return reply.send({ config: updated });
+    }
+  );
+
+  // 6. UNITS CRUD
+  app.post(
+    '/api/schedule/units',
+    {
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
+      schema: { tags: ['Agenda Inteligente'], summary: 'Cadastra unidade de atendimento' },
+    },
+    async (request, reply) => {
+      const parsed = unitSchema.safeParse(request.body);
+      if (!parsed.success) return reply.status(400).send({ error: 'Dados da unidade inválidos.' });
+
+      const unit = await prisma.unit.create({
+        data: { tenantId: request.tenantId, ...parsed.data },
+      });
+      return reply.status(201).send({ unit });
+    }
+  );
+
+  app.delete(
+    '/api/schedule/units/:id',
+    {
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
+      schema: { tags: ['Agenda Inteligente'], summary: 'Remove unidade de atendimento' },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      await prisma.unit.deleteMany({ where: { id, tenantId: request.tenantId } });
+      return reply.send({ ok: true });
+    }
+  );
+
+  // 7. PROFESSIONALS CRUD
+  app.post(
+    '/api/schedule/professionals',
+    {
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
+      schema: { tags: ['Agenda Inteligente'], summary: 'Cadastra profissional na agenda' },
+    },
+    async (request, reply) => {
+      const parsed = professionalSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Dados do profissional inválidos.' });
+      }
+
+      const professional = await prisma.professional.create({
+        data: {
+          tenantId: request.tenantId,
+          ...parsed.data,
+          workingHours: parsed.data.workingHours
+            ? (parsed.data.workingHours as unknown as Prisma.InputJsonValue)
+            : Prisma.JsonNull,
+        },
+      });
+      return reply.status(201).send({ professional });
+    }
+  );
+
+  app.delete(
+    '/api/schedule/professionals/:id',
+    {
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
+      schema: { tags: ['Agenda Inteligente'], summary: 'Remove profissional da agenda' },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      await prisma.professional.deleteMany({ where: { id, tenantId: request.tenantId } });
+      return reply.send({ ok: true });
+    }
+  );
+
+  // 8. SERVICES CRUD
+  app.post(
+    '/api/schedule/services',
+    {
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
+      schema: { tags: ['Agenda Inteligente'], summary: 'Cadastra serviço com duração e buffer' },
+    },
+    async (request, reply) => {
+      const parsed = serviceSchema.safeParse(request.body);
+      if (!parsed.success) return reply.status(400).send({ error: 'Dados do serviço inválidos.' });
+
+      const service = await prisma.scheduleService.create({
+        data: { tenantId: request.tenantId, ...parsed.data },
+      });
+      return reply.status(201).send({ service });
+    }
+  );
+
+  app.delete(
+    '/api/schedule/services/:id',
+    {
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
+      schema: { tags: ['Agenda Inteligente'], summary: 'Remove serviço da agenda' },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      await prisma.scheduleService.deleteMany({ where: { id, tenantId: request.tenantId } });
+      return reply.send({ ok: true });
+    }
+  );
+
+  // 9. BLOCKS / HOLIDAYS CRUD
+  app.post(
+    '/api/schedule/blocks',
+    {
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
+      schema: { tags: ['Agenda Inteligente'], summary: 'Cria bloqueio, folga ou feriado na agenda' },
+    },
+    async (request, reply) => {
+      const parsed = blockSchema.safeParse(request.body);
+      if (!parsed.success) return reply.status(400).send({ error: 'Dados do bloqueio inválidos.' });
+
+      const block = await prisma.scheduleBlock.create({
+        data: {
+          tenantId: request.tenantId,
+          title: parsed.data.title,
+          reason: parsed.data.reason,
+          professionalId: parsed.data.professionalId ?? null,
+          unitId: parsed.data.unitId ?? null,
+          startAt: new Date(parsed.data.startAt),
+          endAt: new Date(parsed.data.endAt),
+          isAllDay: parsed.data.isAllDay,
+        },
+      });
+      return reply.status(201).send({ block });
+    }
+  );
+
+  app.delete(
+    '/api/schedule/blocks/:id',
+    {
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
+      schema: { tags: ['Agenda Inteligente'], summary: 'Remove bloqueio/feriado da agenda' },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      await prisma.scheduleBlock.deleteMany({ where: { id, tenantId: request.tenantId } });
+      return reply.send({ ok: true });
+    }
+  );
+}

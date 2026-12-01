@@ -9,6 +9,7 @@ import { DashboardScreen } from './components/screens/DashboardScreen';
 import { InboxScreen } from './components/screens/InboxScreen';
 import { KanbanScreen } from './components/screens/KanbanScreen';
 import { LoginScreen } from './components/screens/LoginScreen';
+import { ScheduleScreen } from './components/screens/ScheduleScreen';
 import { SuperAdminScreen } from './components/screens/SuperAdminScreen';
 import { FoclientProvider, useFoclient } from './context/FoclientContext';
 
@@ -20,6 +21,8 @@ function ActiveScreenRouter() {
       return <DashboardScreen />;
     case 'inbox':
       return <InboxScreen />;
+    case 'schedule':
+      return <ScheduleScreen />;
     case 'kanban':
       return <KanbanScreen />;
     case 'contacts':

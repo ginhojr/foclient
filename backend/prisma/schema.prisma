@@ -74,6 +74,53 @@ enum PixChargeStatus {
   EXPIRED
 }
 
+enum AppointmentStatus {
+  SCHEDULED
+  CONFIRMED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+enum AppointmentOrigin {
+  MANUAL
+  AI
+  WHATSAPP
+  WEBSITE
+}
+
+enum ScheduleActorType {
+  OWNER
+  STAFF
+  AI
+  SYSTEM
+}
+
+enum AppointmentAuditAction {
+  CREATED
+  UPDATED
+  RESCHEDULED
+  CANCELLED
+  DELETED
+  STATUS_CHANGED
+}
+
+enum AppointmentNotificationType {
+  CONFIRMATION
+  REMINDER
+  RESCHEDULE
+  CANCELLATION
+  UPDATE
+}
+
+enum AppointmentNotificationStatus {
+  PENDING
+  SENT
+  FAILED
+  SKIPPED_NO_CONSENT
+}
+
 model Tenant {
   id                  String       @id @default(uuid()) @db.Uuid
   slug                String       @unique
@@ -103,9 +150,17 @@ model Tenant {
   conversations     Conversation[]
   messages          Message[]
   aiAgent           AIAgent?
-  pixCharges        PixCharge[]
-  billingInvoices   BillingInvoice[]
-  auditLogs         AuditLog[]
+  pixCharges               PixCharge[]
+  billingInvoices          BillingInvoice[]
+  auditLogs                AuditLog[]
+  scheduleConfig           ScheduleConfig?
+  units                    Unit[]
+  professionals            Professional[]
+  scheduleServices         ScheduleService[]
+  scheduleBlocks           ScheduleBlock[]
+  appointments             Appointment[]
+  appointmentAudits        AppointmentAudit[]
+  appointmentNotifications AppointmentNotification[]
 
   @@map("tenants")
 }
@@ -122,9 +177,11 @@ model User {
   createdAt        DateTime @default(now()) @map("created_at")
   updatedAt        DateTime @updatedAt @map("updated_at")
 
-  tenant                Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  assignedConversations Conversation[] @relation("AssignedAgent")
+  tenant                Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  assignedConversations Conversation[]     @relation("AssignedAgent")
   auditLogs             AuditLog[]
+  createdAppointments   Appointment[]      @relation("CreatedByUser")
+  appointmentAudits     AppointmentAudit[]
 
   @@index([tenantId])
   @@map("users")
@@ -169,6 +226,7 @@ model Contact {
   deals         Deal[]
   conversations Conversation[]
   pixCharges    PixCharge[]
+  appointments  Appointment[]
 
   @@index([tenantId])
   @@index([tenantId, phoneNormalized])
@@ -205,6 +263,7 @@ model Conversation {
   unreadCount    Int                @default(0) @map("unread_count")
   channel        String             @default("WhatsApp Oficial")
   aiSummary      String?            @map("ai_summary") @db.Text
+  aiContext      Json?              @default("{}") @map("ai_context")
   lastMessageAt  DateTime           @default(now()) @map("last_message_at")
   createdAt      DateTime           @default(now()) @map("created_at")
   updatedAt      DateTime           @updatedAt @map("updated_at")
@@ -231,6 +290,8 @@ model Message {
   mediaType      String?           @map("media_type")
   externalId     String?           @map("external_id")
   pixChargeId    String?           @unique @map("pix_charge_id") @db.Uuid
+  aiRating       String?           @map("ai_rating")
+  aiFeedbackNote String?           @map("ai_feedback_note") @db.Text
   createdAt      DateTime          @default(now()) @map("created_at")
 
   tenant       Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -320,4 +381,203 @@ model AuditLog {
   @@index([tenantId])
   @@index([tenantId, createdAt])
   @@map("audit_logs")
+}
+
+// ============================================================================
+// AGENDA INTELIGENTE E COMPARTILHADA (PAINEL + IA + WHATSAPP)
+// ============================================================================
+
+model ScheduleConfig {
+  id                          String   @id @default(uuid()) @db.Uuid
+  tenantId                    String   @unique @map("tenant_id") @db.Uuid
+  timezone                    String   @default("America/Sao_Paulo")
+  businessHours               Json     @default("{}") @map("business_hours")
+  minAdvanceMinutes           Int      @default(30) @map("min_advance_minutes")
+  slotIntervalMinutes         Int      @default(30) @map("slot_interval_minutes")
+  bufferMinutes               Int      @default(10) @map("buffer_minutes")
+  maxConcurrentPerSlot        Int      @default(1) @map("max_concurrent_per_slot")
+  allowAiBooking              Boolean  @default(true) @map("allow_ai_booking")
+  allowAiReschedule           Boolean  @default(true) @map("allow_ai_reschedule")
+  allowAiCancel               Boolean  @default(true) @map("allow_ai_cancel")
+  requireCancelAdvanceMinutes Int      @default(60) @map("require_cancel_advance_minutes")
+  reminderHoursBefore         Int[]    @default([24, 2]) @map("reminder_hours_before")
+  sendConfirmationWhatsapp    Boolean  @default(true) @map("send_confirmation_whatsapp")
+  sendRescheduleWhatsapp      Boolean  @default(true) @map("send_reschedule_whatsapp")
+  sendCancelWhatsapp          Boolean  @default(true) @map("send_cancel_whatsapp")
+  createdAt                   DateTime @default(now()) @map("created_at")
+  updatedAt                   DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@map("schedule_configs")
+}
+
+model Unit {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  name      String
+  address   String   @default("")
+  phone     String   @default("")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  tenant        Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  professionals Professional[]
+  blocks        ScheduleBlock[]
+  appointments  Appointment[]
+
+  @@index([tenantId])
+  @@map("units")
+}
+
+model Professional {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @map("tenant_id") @db.Uuid
+  unitId        String?  @map("unit_id") @db.Uuid
+  name          String
+  specialty     String   @default("Atendimento Geral")
+  email         String   @default("")
+  phone         String   @default("")
+  color         String   @default("#4f46e5")
+  workingHours  Json?    @map("working_hours")
+  maxConcurrent Int      @default(1) @map("max_concurrent")
+  isActive      Boolean  @default(true) @map("is_active")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  tenant       Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  unit         Unit?           @relation(fields: [unitId], references: [id], onDelete: SetNull)
+  blocks       ScheduleBlock[]
+  appointments Appointment[]
+
+  @@index([tenantId])
+  @@index([tenantId, unitId])
+  @@map("professionals")
+}
+
+model ScheduleService {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  name            String
+  description     String   @default("")
+  durationMinutes Int      @default(45) @map("duration_minutes")
+  bufferMinutes   Int      @default(10) @map("buffer_minutes")
+  price           Float    @default(0)
+  color           String   @default("#0ea5e9")
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  appointments Appointment[]
+
+  @@index([tenantId])
+  @@map("schedule_services")
+}
+
+model ScheduleBlock {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  professionalId String?  @map("professional_id") @db.Uuid
+  unitId         String?  @map("unit_id") @db.Uuid
+  title          String
+  reason         String   @default("Indisponibilidade")
+  startAt        DateTime @map("start_at")
+  endAt          DateTime @map("end_at")
+  isAllDay       Boolean  @default(false) @map("is_all_day")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  professional Professional? @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+  unit         Unit?         @relation(fields: [unitId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([tenantId, startAt, endAt])
+  @@map("schedule_blocks")
+}
+
+model Appointment {
+  id              String            @id @default(uuid()) @db.Uuid
+  tenantId        String            @map("tenant_id") @db.Uuid
+  contactId       String?           @map("contact_id") @db.Uuid
+  clientName      String            @map("client_name")
+  clientPhone     String            @map("client_phone")
+  serviceId       String?           @map("service_id") @db.Uuid
+  serviceName     String            @map("service_name")
+  professionalId  String?           @map("professional_id") @db.Uuid
+  unitId          String?           @map("unit_id") @db.Uuid
+  startAt         DateTime          @map("start_at")
+  endAt           DateTime          @map("end_at")
+  durationMinutes Int               @default(45) @map("duration_minutes")
+  status          AppointmentStatus @default(SCHEDULED)
+  origin          AppointmentOrigin @default(MANUAL)
+  notes           String?           @db.Text
+  internalNotes   String?           @map("internal_notes") @db.Text
+  createdByType   ScheduleActorType @default(OWNER) @map("created_by_type")
+  createdByUserId String?           @map("created_by_user_id") @db.Uuid
+  deletedAt       DateTime?         @map("deleted_at")
+  createdAt       DateTime          @default(now()) @map("created_at")
+  updatedAt       DateTime          @updatedAt @map("updated_at")
+
+  tenant        Tenant                    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  contact       Contact?                  @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  service       ScheduleService?          @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+  professional  Professional?             @relation(fields: [professionalId], references: [id], onDelete: SetNull)
+  unit          Unit?                     @relation(fields: [unitId], references: [id], onDelete: SetNull)
+  createdByUser User?                     @relation("CreatedByUser", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  audits        AppointmentAudit[]
+  notifications AppointmentNotification[]
+
+  @@index([tenantId])
+  @@index([tenantId, startAt, endAt])
+  @@index([tenantId, professionalId, startAt])
+  @@index([tenantId, unitId, startAt])
+  @@index([tenantId, status, deletedAt])
+  @@map("appointments")
+}
+
+model AppointmentAudit {
+  id            String                 @id @default(uuid()) @db.Uuid
+  tenantId      String                 @map("tenant_id") @db.Uuid
+  appointmentId String                 @map("appointment_id") @db.Uuid
+  actorType     ScheduleActorType      @map("actor_type")
+  actorUserId   String?                @map("actor_user_id") @db.Uuid
+  actorName     String                 @map("actor_name")
+  action        AppointmentAuditAction
+  previousData  Json?                  @map("previous_data")
+  newData       Json?                  @map("new_data")
+  createdAt     DateTime               @default(now()) @map("created_at")
+
+  tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  actorUser   User?       @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId])
+  @@index([appointmentId, createdAt])
+  @@map("appointment_audits")
+}
+
+model AppointmentNotification {
+  id                  String                        @id @default(uuid()) @db.Uuid
+  tenantId            String                        @map("tenant_id") @db.Uuid
+  appointmentId       String                        @map("appointment_id") @db.Uuid
+  type                AppointmentNotificationType
+  reminderOffsetHours Int?                          @map("reminder_offset_hours")
+  scheduledFor        DateTime                      @map("scheduled_for")
+  sentAt              DateTime?                     @map("sent_at")
+  status              AppointmentNotificationStatus @default(PENDING)
+  recipientPhone      String                        @map("recipient_phone")
+  messagePreview      String                        @map("message_preview") @db.Text
+  errorMessage        String?                       @map("error_message")
+  dedupeKey           String                        @unique @map("dedupe_key")
+  createdAt           DateTime                      @default(now()) @map("created_at")
+
+  tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([status, scheduledFor])
+  @@map("appointment_notifications")
 }

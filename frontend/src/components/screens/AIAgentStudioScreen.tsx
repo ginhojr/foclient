@@ -45,6 +45,7 @@ export function AIAgentStudioScreen() {
   const [urlTitle, setUrlTitle] = useState('');
   const [simInput, setSimInput] = useState('');
   const [simMessages, setSimMessages] = useState<SimMessage[]>([]);
+  const [simSessionKey, setSimSessionKey] = useState(() => `sim-${Date.now()}`);
   const simScrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -78,7 +79,8 @@ export function AIAgentStudioScreen() {
     try {
       const reply = await api.simulateAIAgent(
         trimmed,
-        config as unknown as Record<string, unknown>
+        config as unknown as Record<string, unknown>,
+        simSessionKey
       );
       setSimMessages((prev) => [
         ...prev,
@@ -402,15 +404,16 @@ export function AIAgentStudioScreen() {
 
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
+                setSimSessionKey(`sim-${Date.now()}`);
                 setSimMessages([
                   {
                     id: `reset-${Date.now()}`,
                     sender: 'agent',
                     text: `Sessão reiniciada! Sou ${config.name} (${config.tone}). Como posso ajudar?`,
                   },
-                ])
-              }
+                ]);
+              }}
               aria-label="Reiniciar conversa do simulador"
               className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
             >

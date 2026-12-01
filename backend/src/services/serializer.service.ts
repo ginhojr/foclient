@@ -113,6 +113,8 @@ export function serializeMessage(msg: Message & { pixCharge?: PixCharge | null }
     mediaUrl: msg.mediaUrl ?? undefined,
     mediaType: msg.mediaType ?? undefined,
     externalId: msg.externalId ?? undefined,
+    aiRating: msg.aiRating ?? undefined,
+    aiFeedbackNote: msg.aiFeedbackNote ?? undefined,
     pix: msg.pixCharge
       ? {
           id: msg.pixCharge.id,

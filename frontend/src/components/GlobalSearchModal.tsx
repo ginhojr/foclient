@@ -7,6 +7,7 @@ import { formatBRL, getStageLabel } from '../utils/foclientLogic';
 const QUICK_NAV: { id: ScreenId; label: string }[] = [
   { id: 'dashboard', label: 'Dashboard Operacional' },
   { id: 'inbox', label: 'Inbox Omnichannel (WhatsApp + IA)' },
+  { id: 'schedule', label: 'Agenda Inteligente Compartilhada' },
   { id: 'kanban', label: 'CRM Kanban (Funil de Vendas)' },
   { id: 'contacts', label: 'Base de Contatos & LGPD' },
   { id: 'ai-studio', label: 'Estúdio de Agentes de IA' },

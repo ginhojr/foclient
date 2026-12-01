@@ -91,13 +91,18 @@ export async function apiRequest<T = any>(
 
   if (!res.ok) {
     let errMsg = `Erro HTTP ${res.status}`;
+    let alternatives: any[] | undefined;
     try {
       const body = await res.json();
       if (body?.error) errMsg = body.error;
+      if (Array.isArray(body?.alternatives)) alternatives = body.alternatives;
     } catch {
       // ignore
     }
-    throw new Error(errMsg);
+    const err = new Error(errMsg) as Error & { status?: number; alternatives?: any[] };
+    err.status = res.status;
+    if (alternatives) err.alternatives = alternatives;
+    throw err;
   }
 
   const contentType = res.headers.get('content-type') || '';
@@ -260,10 +265,24 @@ export const api = {
     apiRequest(`/ai-agents/knowledge/${sourceId}`, {
       method: 'DELETE',
     }),
-  simulateAIAgent: (message: string, config?: Record<string, unknown>) =>
+  simulateAIAgent: (
+    message: string,
+    config?: Record<string, unknown>,
+    sessionKey?: string
+  ) =>
     apiRequest('/ai-agents/simulate', {
       method: 'POST',
-      body: JSON.stringify({ message, config }),
+      body: JSON.stringify({ message, config, sessionKey }),
+    }),
+  rateAIMessage: (
+    conversationId: string,
+    messageId: string,
+    rating: 'GOOD' | 'BAD',
+    note?: string
+  ) =>
+    apiRequest(`/conversations/${conversationId}/messages/${messageId}/feedback`, {
+      method: 'PATCH',
+      body: JSON.stringify({ rating, note }),
     }),
 
   // Billing & Pix
@@ -287,4 +306,108 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  // Schedule (Agenda Inteligente e Compartilhada)
+  getScheduleBootstrap: (params?: { startDate?: string; endDate?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.startDate) qs.set('startDate', params.startDate);
+    if (params?.endDate) qs.set('endDate', params.endDate);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiRequest(`/schedule/bootstrap${suffix}`);
+  },
+  getScheduleAvailability: (params: {
+    date: string;
+    serviceId?: string;
+    durationMinutes?: number;
+    professionalId?: string;
+    unitId?: string;
+    excludeAppointmentId?: string;
+    ignoreMinAdvance?: boolean;
+  }) => {
+    const qs = new URLSearchParams({ date: params.date });
+    if (params.serviceId) qs.set('serviceId', params.serviceId);
+    if (params.durationMinutes) qs.set('durationMinutes', String(params.durationMinutes));
+    if (params.professionalId) qs.set('professionalId', params.professionalId);
+    if (params.unitId) qs.set('unitId', params.unitId);
+    if (params.excludeAppointmentId) qs.set('excludeAppointmentId', params.excludeAppointmentId);
+    if (params.ignoreMinAdvance) qs.set('ignoreMinAdvance', 'true');
+    return apiRequest(`/schedule/availability?${qs.toString()}`);
+  },
+  createAppointment: (payload: Record<string, unknown>) =>
+    apiRequest('/schedule/appointments', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateAppointment: (id: string, payload: Record<string, unknown>) =>
+    apiRequest(`/schedule/appointments/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  rescheduleAppointment: (id: string, payload: Record<string, unknown>) =>
+    apiRequest(`/schedule/appointments/${id}/reschedule`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  updateAppointmentStatus: (id: string, status: string) =>
+    apiRequest(`/schedule/appointments/${id}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+  cancelAppointment: (id: string, reason?: string) =>
+    apiRequest(`/schedule/appointments/${id}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  deleteAppointment: (id: string, reason?: string) =>
+    apiRequest(
+      `/schedule/appointments/${id}${reason ? `?reason=${encodeURIComponent(reason)}` : ''}`,
+      { method: 'DELETE' }
+    ),
+  getScheduleAudit: (appointmentId?: string) =>
+    apiRequest(`/schedule/audit${appointmentId ? `?appointmentId=${appointmentId}` : ''}`),
+  getScheduleNotifications: () => apiRequest('/schedule/notifications'),
+  processScheduleReminders: () =>
+    apiRequest('/schedule/notifications/process', { method: 'POST' }),
+  updateScheduleConfig: (payload: Record<string, unknown>) =>
+    apiRequest('/schedule/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  createScheduleUnit: (payload: { name: string; address?: string; phone?: string }) =>
+    apiRequest('/schedule/units', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteScheduleUnit: (id: string) =>
+    apiRequest(`/schedule/units/${id}`, { method: 'DELETE' }),
+  createScheduleProfessional: (payload: {
+    name: string;
+    specialty?: string;
+    unitId?: string | null;
+    color?: string;
+    maxConcurrent?: number;
+  }) =>
+    apiRequest('/schedule/professionals', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteScheduleProfessional: (id: string) =>
+    apiRequest(`/schedule/professionals/${id}`, { method: 'DELETE' }),
+  createScheduleService: (payload: {
+    name: string;
+    description?: string;
+    durationMinutes: number;
+    bufferMinutes?: number;
+    price?: number;
+    color?: string;
+  }) =>
+    apiRequest('/schedule/services', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteScheduleService: (id: string) =>
+    apiRequest(`/schedule/services/${id}`, { method: 'DELETE' }),
+  createScheduleBlock: (payload: {
+    title: string;
+    reason?: string;
+    professionalId?: string | null;
+    unitId?: string | null;
+    startAt: string;
+    endAt: string;
+    isAllDay?: boolean;
+  }) =>
+    apiRequest('/schedule/blocks', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteScheduleBlock: (id: string) =>
+    apiRequest(`/schedule/blocks/${id}`, { method: 'DELETE' }),
 };

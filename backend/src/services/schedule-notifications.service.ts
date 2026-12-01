@@ -1,0 +1,325 @@
+import {
+  Appointment,
+  AppointmentNotificationStatus,
+  AppointmentNotificationType,
+  Contact,
+  Professional,
+  ScheduleConfig,
+  Unit,
+} from '@prisma/client';
+import { prisma } from '../lib/prisma';
+import { whatsAppManager } from '../providers/whatsapp/WhatsAppManager';
+
+type AppointmentWithRelations = Appointment & {
+  contact?: Contact | null;
+  professional?: Professional | null;
+  unit?: Unit | null;
+};
+
+function formatDateTimeBR(date: Date, timezone = 'America/Sao_Paulo') {
+  const dateStr = date.toLocaleDateString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    timeZone: timezone,
+  });
+  const timeStr = date.toLocaleTimeString('pt-BR', {
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: timezone,
+  });
+  return { dateStr, timeStr };
+}
+
+function hasWhatsappConsent(contact?: Contact | null): boolean {
+  if (!contact) return true;
+  if (contact.lgpdStatus === 'opt_out' || contact.lgpdStatus === 'anonimizado') return false;
+  if (contact.lgpdConsent === false) return false;
+  return true;
+}
+
+function buildNotificationText(params: {
+  tenantName: string;
+  type: AppointmentNotificationType;
+  appointment: AppointmentWithRelations;
+  timezone: string;
+  reminderOffsetHours?: number | null;
+}): string {
+  const { tenantName, type, appointment, timezone, reminderOffsetHours } = params;
+  const { dateStr, timeStr } = formatDateTimeBR(appointment.startAt, timezone);
+  const profLine = appointment.professional ? `\n👩‍⚕️ Profissional: ${appointment.professional.name}` : '';
+  const unitLine = appointment.unit ? `\n📍 Unidade: ${appointment.unit.name}` : '';
+
+  switch (type) {
+    case 'CONFIRMATION':
+      return (
+        `✅ *Agendamento Confirmado — ${tenantName}*\n` +
+        `Olá, ${appointment.clientName}! Seu horário foi registrado:\n` +
+        `📌 Serviço: *${appointment.serviceName}*\n` +
+        `📅 Data: *${dateStr}* às *${timeStr}*` +
+        `${profLine}${unitLine}\n\n` +
+        `Caso precise reagendar ou cancelar, basta responder por aqui.`
+      );
+    case 'RESCHEDULE':
+      return (
+        `🔄 *Agendamento Reagendado — ${tenantName}*\n` +
+        `Olá, ${appointment.clientName}! Seu horário foi atualizado:\n` +
+        `📌 Serviço: *${appointment.serviceName}*\n` +
+        `📅 Nova data: *${dateStr}* às *${timeStr}*` +
+        `${profLine}${unitLine}`
+      );
+    case 'CANCELLATION':
+      return (
+        `❌ *Agendamento Cancelado — ${tenantName}*\n` +
+        `Olá, ${appointment.clientName}. Confirmamos o cancelamento do seu compromisso:\n` +
+        `📌 Serviço: *${appointment.serviceName}*\n` +
+        `📅 Horário cancelado: *${dateStr}* às *${timeStr}*.\n` +
+        `Quando quiser agendar um novo horário, é só nos chamar aqui!`
+      );
+    case 'REMINDER': {
+      const hoursLabel =
+        reminderOffsetHours && reminderOffsetHours >= 24
+          ? `${Math.round(reminderOffsetHours / 24)} dia(s)`
+          : `${reminderOffsetHours ?? 2} hora(s)`;
+      return (
+        `⏰ *Lembrete de Agendamento — ${tenantName}*\n` +
+        `Olá, ${appointment.clientName}! Lembramos que seu atendimento será em aproximadamente *${hoursLabel}*:\n` +
+        `📌 Serviço: *${appointment.serviceName}*\n` +
+        `📅 Data: *${dateStr}* às *${timeStr}*` +
+        `${profLine}${unitLine}\n\n` +
+        `Aguardamos você!`
+      );
+    }
+    case 'UPDATE':
+    default:
+      return (
+        `ℹ️ *Atualização de Agendamento — ${tenantName}*\n` +
+        `Olá, ${appointment.clientName}! Houve uma atualização no seu compromisso de *${appointment.serviceName}* em *${dateStr}* às *${timeStr}*` +
+        `${profLine}${unitLine}.`
+      );
+  }
+}
+
+async function dispatchSingleNotification(notificationId: string): Promise<void> {
+  const notif = await prisma.appointmentNotification.findUnique({
+    where: { id: notificationId },
+    include: {
+      appointment: {
+        include: { contact: true },
+      },
+    },
+  });
+
+  if (!notif || notif.status !== 'PENDING') return;
+
+  // Do not send reminders for cancelled/deleted/completed appointments
+  if (
+    notif.type === 'REMINDER' &&
+    (notif.appointment.deletedAt ||
+      notif.appointment.status === 'CANCELLED' ||
+      notif.appointment.status === 'COMPLETED' ||
+      notif.appointment.status === 'NO_SHOW')
+  ) {
+    await prisma.appointmentNotification.update({
+      where: { id: notif.id },
+      data: {
+        status: 'FAILED',
+        errorMessage: 'Compromisso não está mais ativo.',
+      },
+    });
+    return;
+  }
+
+  // Respect LGPD consent
+  if (!hasWhatsappConsent(notif.appointment.contact)) {
+    await prisma.appointmentNotification.update({
+      where: { id: notif.id },
+      data: {
+        status: 'SKIPPED_NO_CONSENT',
+        errorMessage: 'Contato em opt-out ou anonimizado (LGPD).',
+      },
+    });
+    return;
+  }
+
+  try {
+    const provider = await whatsAppManager.getProviderForTenant(notif.tenantId);
+    const result = await provider.sendText(
+      notif.tenantId,
+      notif.recipientPhone,
+      notif.messagePreview
+    );
+
+    const isActuallyDelivered = !result.deliveredVia.includes('desconectado');
+    await prisma.appointmentNotification.update({
+      where: { id: notif.id },
+      data: {
+        status: isActuallyDelivered ? 'SENT' : 'FAILED',
+        sentAt: isActuallyDelivered ? new Date() : null,
+        errorMessage: isActuallyDelivered
+          ? null
+          : 'WhatsApp desconectado no momento do disparo (registrado para auditoria).',
+      },
+    });
+  } catch (err: any) {
+    await prisma.appointmentNotification.update({
+      where: { id: notif.id },
+      data: {
+        status: 'FAILED',
+        errorMessage: err?.message || 'Erro ao enviar mensagem via WhatsApp.',
+      },
+    });
+  }
+}
+
+export async function triggerImmediateAppointmentNotification(params: {
+  tenantId: string;
+  appointment: AppointmentWithRelations;
+  type: 'CONFIRMATION' | 'RESCHEDULE' | 'CANCELLATION' | 'UPDATE';
+  config: ScheduleConfig;
+}): Promise<void> {
+  const { tenantId, appointment, type, config } = params;
+
+  if (type === 'CONFIRMATION' && !config.sendConfirmationWhatsapp) return;
+  if (type === 'RESCHEDULE' && !config.sendRescheduleWhatsapp) return;
+  if (type === 'CANCELLATION' && !config.sendCancelWhatsapp) return;
+  if (!appointment.clientPhone?.trim()) return;
+
+  const tenant = await prisma.tenant.findUnique({ where: { id: tenantId } });
+  const tenantName = tenant?.name ?? 'FOCLIENT';
+  const messagePreview = buildNotificationText({
+    tenantName,
+    type,
+    appointment,
+    timezone: config.timezone || 'America/Sao_Paulo',
+  });
+
+  // Dedupe key prevents duplicate bursts for the same appointment state
+  const dedupeKey = `${appointment.id}:${type}:${appointment.startAt.toISOString()}`;
+
+  const existing = await prisma.appointmentNotification.findUnique({
+    where: { dedupeKey },
+  });
+  if (existing) return;
+
+  const consentOk = hasWhatsappConsent(appointment.contact);
+  const initialStatus: AppointmentNotificationStatus = consentOk
+    ? 'PENDING'
+    : 'SKIPPED_NO_CONSENT';
+
+  const notif = await prisma.appointmentNotification.create({
+    data: {
+      tenantId,
+      appointmentId: appointment.id,
+      type,
+      scheduledFor: new Date(),
+      status: initialStatus,
+      recipientPhone: appointment.clientPhone,
+      messagePreview,
+      errorMessage: consentOk ? null : 'Contato sem consentimento LGPD ativo.',
+      dedupeKey,
+    },
+  });
+
+  if (consentOk) {
+    await dispatchSingleNotification(notif.id);
+  }
+}
+
+export async function scheduleAppointmentReminders(params: {
+  tenantId: string;
+  appointment: AppointmentWithRelations;
+  config: ScheduleConfig;
+}): Promise<void> {
+  const { tenantId, appointment, config } = params;
+
+  // Cancel any previous pending reminders for this appointment (e.g. after reschedule)
+  await prisma.appointmentNotification.deleteMany({
+    where: {
+      tenantId,
+      appointmentId: appointment.id,
+      type: 'REMINDER',
+      status: 'PENDING',
+    },
+  });
+
+  if (
+    appointment.deletedAt ||
+    appointment.status === 'CANCELLED' ||
+    appointment.status === 'COMPLETED' ||
+    appointment.status === 'NO_SHOW' ||
+    !appointment.clientPhone?.trim()
+  ) {
+    return;
+  }
+
+  const offsets = (config.reminderHoursBefore ?? [24, 2]).filter((h) => h > 0);
+  if (offsets.length === 0) return;
+
+  const tenant = await prisma.tenant.findUnique({ where: { id: tenantId } });
+  const tenantName = tenant?.name ?? 'FOCLIENT';
+  const now = Date.now();
+
+  for (const hoursBefore of offsets) {
+    const scheduledMs = appointment.startAt.getTime() - hoursBefore * 60 * 60 * 1000;
+    if (scheduledMs <= now - 5 * 60 * 1000) {
+      // Reminder window already in the past; skip to avoid late spam
+      continue;
+    }
+
+    const dedupeKey = `${appointment.id}:REMINDER:${hoursBefore}h:${appointment.startAt.toISOString()}`;
+    const messagePreview = buildNotificationText({
+      tenantName,
+      type: 'REMINDER',
+      appointment,
+      timezone: config.timezone || 'America/Sao_Paulo',
+      reminderOffsetHours: hoursBefore,
+    });
+
+    await prisma.appointmentNotification.upsert({
+      where: { dedupeKey },
+      update: {},
+      create: {
+        tenantId,
+        appointmentId: appointment.id,
+        type: 'REMINDER',
+        reminderOffsetHours: hoursBefore,
+        scheduledFor: new Date(Math.max(scheduledMs, now)),
+        status: hasWhatsappConsent(appointment.contact) ? 'PENDING' : 'SKIPPED_NO_CONSENT',
+        recipientPhone: appointment.clientPhone,
+        messagePreview,
+        dedupeKey,
+      },
+    });
+  }
+}
+
+export async function processDueReminders(tenantId?: string): Promise<{ processed: number }> {
+  const due = await prisma.appointmentNotification.findMany({
+    where: {
+      ...(tenantId ? { tenantId } : {}),
+      type: 'REMINDER',
+      status: 'PENDING',
+      scheduledFor: { lte: new Date() },
+    },
+    take: 50,
+    orderBy: { scheduledFor: 'asc' },
+  });
+
+  for (const item of due) {
+    await dispatchSingleNotification(item.id);
+  }
+
+  return { processed: due.length };
+}
+
+let reminderInterval: ReturnType<typeof setInterval> | null = null;
+
+export function startReminderScheduler(): void {
+  if (reminderInterval) return;
+  reminderInterval = setInterval(() => {
+    processDueReminders().catch((err) =>
+      console.error('[ReminderScheduler] Erro ao processar lembretes:', err)
+    );
+  }, 60 * 1000);
+}

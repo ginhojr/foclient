@@ -3,6 +3,7 @@ import {
   Bell,
   Bot,
   Building2,
+  Calendar,
   Check,
   ChevronDown,
   CreditCard,
@@ -32,6 +33,10 @@ const SCREEN_META: Record<ScreenId, { title: string; subtitle: string }> = {
   inbox: {
     title: 'Inbox Omnichannel',
     subtitle: 'WhatsApp Real, transbordo de IA e cobrança Pix no chat',
+  },
+  schedule: {
+    title: 'Agenda Inteligente',
+    subtitle: 'Calendário compartilhado em tempo real entre IA, WhatsApp e equipe',
   },
   kanban: {
     title: 'CRM Kanban',
@@ -108,6 +113,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       icon: MessageSquare,
       badge: metrics.unreadTotal > 0 ? metrics.unreadTotal : undefined,
     },
+    { id: 'schedule', label: 'Agenda Inteligente', icon: Calendar },
     { id: 'kanban', label: 'CRM Kanban', icon: Kanban },
     { id: 'contacts', label: 'Contatos & LGPD', icon: Users },
     { id: 'ai-studio', label: 'Agentes de IA', icon: Bot },

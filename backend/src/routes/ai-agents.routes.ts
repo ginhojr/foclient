@@ -43,6 +43,11 @@ const addKnowledgeSchema = z.object({
 
 const simulateSchema = z.object({
   message: z.string().min(1),
+  sessionKey: z.string().optional(),
+  conversationId: z.string().uuid().optional(),
+  contactId: z.string().uuid().optional(),
+  contactName: z.string().optional(),
+  contactPhone: z.string().optional(),
   config: updateAgentSchema.optional(),
 });
 
@@ -236,6 +241,11 @@ export async function aiAgentsRoutes(app: FastifyInstance): Promise<void> {
       const replyData = await generateAgentReply({
         tenantId: request.tenantId,
         userMessage: parsed.data.message,
+        conversationId: parsed.data.conversationId,
+        sessionKey: parsed.data.sessionKey,
+        contactId: parsed.data.contactId,
+        contactName: parsed.data.contactName ?? request.user?.name ?? 'Cliente Simulador',
+        contactPhone: parsed.data.contactPhone ?? '+55 (11) 99999-0001',
         overrideConfig: parsed.data.config,
       });
 

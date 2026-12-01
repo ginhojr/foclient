@@ -325,4 +325,44 @@ export async function conversationsRoutes(app: FastifyInstance): Promise<void> {
       });
     }
   );
+
+  app.patch(
+    '/api/conversations/:id/messages/:messageId/feedback',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['Inbox & Chat'],
+        summary: 'Avalia resposta da IA (GOOD/BAD + nota) para melhoria contínua do atendimento',
+      },
+    },
+    async (request, reply) => {
+      const { id, messageId } = request.params as { id: string; messageId: string };
+      const bodySchema = z.object({
+        rating: z.enum(['GOOD', 'BAD']),
+        note: z.string().optional().default(''),
+      });
+      const parsed = bodySchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Informe rating GOOD ou BAD.' });
+      }
+
+      const existing = await prisma.message.findFirst({
+        where: { id: messageId, conversationId: id, tenantId: request.tenantId },
+      });
+      if (!existing) {
+        return reply.status(404).send({ error: 'Mensagem não encontrada nesta conversa.' });
+      }
+
+      const updated = await prisma.message.update({
+        where: { id: existing.id },
+        data: {
+          aiRating: parsed.data.rating,
+          aiFeedbackNote: parsed.data.note || null,
+        },
+        include: { pixCharge: true },
+      });
+
+      return reply.send({ message: serializeMessage(updated) });
+    }
+  );
 }

@@ -48,6 +48,17 @@ export function ChannelsScreen() {
     setTestText(`Olá! Mensagem real enviada pelo painel FOCLIENT (${activeTenant.name}).`);
   }, [activeTenant.id]);
 
+  // Fallback polling while pairing/connecting so UI updates even if WebSocket reconnects
+  useEffect(() => {
+    if (whatsappStatus.status !== 'CONNECTING' && whatsappStatus.status !== 'QR_READY') {
+      return;
+    }
+    const timer = setInterval(() => {
+      refreshWhatsAppStatus();
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [whatsappStatus.status, refreshWhatsAppStatus]);
+
   const handleConnect = async () => {
     setConnecting(true);
     try {
@@ -151,24 +162,37 @@ export function ChannelsScreen() {
           </button>
 
           {!isConnected ? (
-            <button
-              type="button"
-              onClick={handleConnect}
-              disabled={isConnecting}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold transition-colors shadow-xs"
-            >
-              {isConnecting ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  Gerando QR Code...
-                </>
-              ) : (
-                <>
-                  <QrCode className="w-4 h-4" />
-                  Conectar WhatsApp (QR Code)
-                </>
+            <>
+              {(isConnecting || isQrReady) && (
+                <button
+                  type="button"
+                  onClick={handleDisconnect}
+                  disabled={disconnecting}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold transition-colors"
+                >
+                  <Power className="w-3.5 h-3.5" />
+                  {disconnecting ? 'Resetando...' : 'Resetar Sessão'}
+                </button>
               )}
-            </button>
+              <button
+                type="button"
+                onClick={handleConnect}
+                disabled={isConnecting}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold transition-colors shadow-xs"
+              >
+                {isConnecting ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Gerando QR Code...
+                  </>
+                ) : (
+                  <>
+                    <QrCode className="w-4 h-4" />
+                    {isQrReady ? 'Atualizar QR Code' : 'Conectar WhatsApp (QR Code)'}
+                  </>
+                )}
+              </button>
+            </>
           ) : (
             <button
               type="button"

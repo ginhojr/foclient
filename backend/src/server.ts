@@ -12,7 +12,9 @@ import { contactsRoutes } from './routes/contacts.routes';
 import { conversationsRoutes } from './routes/conversations.routes';
 import { dashboardRoutes } from './routes/dashboard.routes';
 import { dealsRoutes } from './routes/deals.routes';
+import { scheduleRoutes } from './routes/schedule.routes';
 import { whatsappRoutes } from './routes/whatsapp.routes';
+import { startReminderScheduler } from './services/schedule-notifications.service';
 
 async function bootstrap() {
   const app = Fastify({
@@ -86,11 +88,15 @@ async function bootstrap() {
   await app.register(contactsRoutes);
   await app.register(aiAgentsRoutes);
   await app.register(billingRoutes);
+  await app.register(scheduleRoutes);
 
   await app.ready();
 
   // Attach Socket.io to Fastify's underlying Node HTTP server
   initSocketServer(app.server);
+
+  // Start automated WhatsApp Appointment Reminder Scheduler (every 60s)
+  startReminderScheduler();
 
   await app.listen({ port: env.PORT, host: '0.0.0.0' });
   console.log(`\n🚀 FOCLIENT Backend running at http://localhost:${env.PORT}`);

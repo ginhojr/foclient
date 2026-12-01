@@ -1,12 +1,161 @@
 export type ScreenId =
   | 'dashboard'
   | 'inbox'
+  | 'schedule'
   | 'kanban'
   | 'contacts'
   | 'ai-studio'
   | 'channels'
   | 'billing'
   | 'super-admin';
+
+export type AppointmentStatus =
+  | 'SCHEDULED'
+  | 'CONFIRMED'
+  | 'IN_PROGRESS'
+  | 'COMPLETED'
+  | 'CANCELLED'
+  | 'NO_SHOW';
+
+export type AppointmentOrigin = 'MANUAL' | 'AI' | 'WHATSAPP' | 'WEBSITE';
+
+export interface DayHoursConfig {
+  enabled: boolean;
+  open: string;
+  close: string;
+  breakStart?: string;
+  breakEnd?: string;
+}
+
+export interface ScheduleConfig {
+  id: string;
+  tenantId: string;
+  timezone: string;
+  businessHours: Record<string, DayHoursConfig>;
+  minAdvanceMinutes: number;
+  slotIntervalMinutes: number;
+  bufferMinutes: number;
+  maxConcurrentPerSlot: number;
+  allowAiBooking: boolean;
+  allowAiReschedule: boolean;
+  allowAiCancel: boolean;
+  requireCancelAdvanceMinutes: number;
+  reminderHoursBefore: number[];
+  sendConfirmationWhatsapp: boolean;
+  sendRescheduleWhatsapp: boolean;
+  sendCancelWhatsapp: boolean;
+}
+
+export interface ScheduleUnit {
+  id: string;
+  name: string;
+  address: string;
+  phone: string;
+  isActive: boolean;
+}
+
+export interface ScheduleProfessional {
+  id: string;
+  unitId: string | null;
+  name: string;
+  specialty: string;
+  email: string;
+  phone: string;
+  color: string;
+  maxConcurrent: number;
+  isActive: boolean;
+}
+
+export interface ScheduleServiceItem {
+  id: string;
+  name: string;
+  description: string;
+  durationMinutes: number;
+  bufferMinutes: number;
+  price: number;
+  color: string;
+  isActive: boolean;
+}
+
+export interface ScheduleBlock {
+  id: string;
+  professionalId: string | null;
+  unitId: string | null;
+  title: string;
+  reason: string;
+  startAt: string;
+  endAt: string;
+  isAllDay: boolean;
+}
+
+export interface AppointmentRecord {
+  id: string;
+  tenantId: string;
+  contactId: string | null;
+  clientName: string;
+  clientPhone: string;
+  serviceId: string | null;
+  serviceName: string;
+  professionalId: string | null;
+  professionalName: string | null;
+  professionalColor: string;
+  unitId: string | null;
+  unitName: string | null;
+  startAt: string;
+  endAt: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  durationMinutes: number;
+  status: AppointmentStatus;
+  origin: AppointmentOrigin;
+  notes: string;
+  internalNotes: string;
+  createdByType: 'OWNER' | 'STAFF' | 'AI' | 'SYSTEM';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AvailabilitySlot {
+  startAt: string;
+  endAt: string;
+  label: string;
+}
+
+export interface AppointmentAuditRecord {
+  id: string;
+  appointmentId: string;
+  actorType: 'OWNER' | 'STAFF' | 'AI' | 'SYSTEM';
+  actorName: string;
+  action: 'CREATED' | 'UPDATED' | 'RESCHEDULED' | 'CANCELLED' | 'DELETED' | 'STATUS_CHANGED';
+  previousData: any;
+  newData: any;
+  createdAt: string;
+  appointment?: {
+    clientName: string;
+    serviceName: string;
+    startAt: string;
+  };
+}
+
+export interface AppointmentNotificationRecord {
+  id: string;
+  appointmentId: string;
+  type: 'CONFIRMATION' | 'REMINDER' | 'RESCHEDULE' | 'CANCELLATION' | 'UPDATE';
+  reminderOffsetHours: number | null;
+  scheduledFor: string;
+  sentAt: string | null;
+  status: 'PENDING' | 'SENT' | 'FAILED' | 'SKIPPED_NO_CONSENT';
+  recipientPhone: string;
+  messagePreview: string;
+  errorMessage: string | null;
+  createdAt: string;
+  appointment?: {
+    clientName: string;
+    serviceName: string;
+    startAt: string;
+  };
+}
 
 export interface AuthUser {
   id: string;
