@@ -39,47 +39,59 @@ export async function transcribeWhatsAppAudio(params: {
     const cleanMime = (params.mimetype || 'audio/ogg').split(';')[0].trim();
     const base64Audio = params.audioBuffer.toString('base64');
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: 'Transcreva exatamente o que foi falado neste áudio em português do Brasil. Retorne APENAS o texto transcrito, sem comentários, sem aspas e sem prefixos.',
-              },
-              {
-                inlineData: {
-                  mimeType: cleanMime,
-                  data: base64Audio,
+    const candidateModels = [
+      'gemini-3.1-flash-lite',
+      'gemini-flash-latest',
+      'gemini-3-flash-preview',
+    ];
+    for (const modelName of candidateModels) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: 'Transcreva exatamente o que foi falado neste áudio em português do Brasil. Retorne APENAS o texto transcrito, sem comentários, sem aspas e sem prefixos.',
                 },
-              },
-            ],
+                {
+                  inlineData: {
+                    mimeType: cleanMime,
+                    data: base64Audio,
+                  },
+                },
+              ],
+            },
+          ],
+          generationConfig: {
+            temperature: 0.1,
+            maxOutputTokens: 400,
           },
-        ],
-        generationConfig: {
-          temperature: 0.1,
-          maxOutputTokens: 400,
-        },
-      }),
-    });
+        }),
+      });
 
-    if (!response.ok) {
-      return null;
+      if (!response.ok) {
+        console.warn(`[AudioTranscription] ${modelName} returned HTTP ${response.status}`);
+        continue;
+      }
+
+      const data = (await response.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const transcript = data.candidates?.[0]?.content?.parts
+        ?.map((p) => p.text ?? '')
+        .join(' ')
+        .trim();
+
+      if (transcript && transcript.length > 0) {
+        return transcript;
+      }
     }
 
-    const data = (await response.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const transcript = data.candidates?.[0]?.content?.parts
-      ?.map((p) => p.text ?? '')
-      .join(' ')
-      .trim();
-
-    return transcript && transcript.length > 0 ? transcript : null;
+    return null;
   } catch (err) {
     console.warn('[AudioTranscription] Failed to transcribe WhatsApp audio:', err);
     return null;

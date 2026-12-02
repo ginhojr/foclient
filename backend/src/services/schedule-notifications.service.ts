@@ -316,6 +316,70 @@ export async function processDueReminders(tenantId?: string): Promise<{ processe
   return { processed: due.length };
 }
 
+export async function sendManualAppointmentReminder(
+  tenantId: string,
+  appointmentId: string
+): Promise<{ sent: boolean; status: string; messagePreview: string; errorMessage?: string | null }> {
+  const appointment = await prisma.appointment.findFirst({
+    where: { id: appointmentId, tenantId, deletedAt: null },
+    include: { contact: true, professional: true, unit: true },
+  });
+
+  if (!appointment) {
+    throw new Error('Compromisso não encontrado nesta empresa.');
+  }
+  if (!appointment.clientPhone?.trim()) {
+    throw new Error('Este compromisso não possui telefone/WhatsApp cadastrado.');
+  }
+
+  const [tenant, config] = await Promise.all([
+    prisma.tenant.findUnique({ where: { id: tenantId } }),
+    prisma.scheduleConfig.findUnique({ where: { tenantId } }),
+  ]);
+
+  const hoursLeft = Math.max(
+    1,
+    Math.round((appointment.startAt.getTime() - Date.now()) / (60 * 60 * 1000))
+  );
+
+  const messagePreview = buildNotificationText({
+    tenantName: tenant?.name ?? 'FOCLIENT',
+    type: 'REMINDER',
+    appointment,
+    timezone: config?.timezone || 'America/Sao_Paulo',
+    reminderOffsetHours: hoursLeft,
+  });
+
+  const notif = await prisma.appointmentNotification.create({
+    data: {
+      tenantId,
+      appointmentId: appointment.id,
+      type: 'REMINDER',
+      reminderOffsetHours: hoursLeft,
+      scheduledFor: new Date(),
+      status: hasWhatsappConsent(appointment.contact) ? 'PENDING' : 'SKIPPED_NO_CONSENT',
+      recipientPhone: appointment.clientPhone,
+      messagePreview,
+      dedupeKey: `${appointment.id}:REMINDER:MANUAL:${Date.now()}`,
+    },
+  });
+
+  if (notif.status === 'PENDING') {
+    await dispatchSingleNotification(notif.id);
+  }
+
+  const finalNotif = await prisma.appointmentNotification.findUnique({
+    where: { id: notif.id },
+  });
+
+  return {
+    sent: finalNotif?.status === 'SENT',
+    status: finalNotif?.status ?? 'FAILED',
+    messagePreview,
+    errorMessage: finalNotif?.errorMessage ?? null,
+  };
+}
+
 let reminderInterval: ReturnType<typeof setInterval> | null = null;
 
 export function startReminderScheduler(): void {

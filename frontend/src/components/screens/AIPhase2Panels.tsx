@@ -52,7 +52,7 @@ export function AIPhase2Panels() {
 
   // LLM Provider state
   const [llmProvider, setLlmProvider] = useState<'GEMINI' | 'OPENROUTER'>('GEMINI');
-  const [llmModel, setLlmModel] = useState('gemini-2.0-flash');
+  const [llmModel, setLlmModel] = useState('gemini-3.1-flash-lite');
   const [fallbackProvider, setFallbackProvider] = useState<'GEMINI' | 'OPENROUTER' | ''>('');
   const [fallbackModel, setFallbackModel] = useState('');
   const [geminiApiKey, setGeminiApiKey] = useState('');

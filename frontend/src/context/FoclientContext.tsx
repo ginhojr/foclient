@@ -82,6 +82,7 @@ interface FoclientContextValue {
     mode: 'client_reply' | 'internal_note'
   ) => void;
   toggleConversationAI: (conversationId: string) => void;
+  deleteConversation: (conversationId: string) => Promise<void>;
   sendPixChargeInChat: (conversationId: string, description: string, amount: number) => void;
   confirmPixPayment: (conversationId: string, messageId: string) => void;
   updateContactStage: (contactId: string, stage: CrmStage) => void;
@@ -936,6 +937,20 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
     [notifications, activeTenantId]
   );
 
+  const deleteConversation = async (conversationId: string) => {
+    try {
+      await api.deleteConversation(conversationId);
+      updateActiveTenant((tenant) => ({
+        ...tenant,
+        conversations: tenant.conversations.filter((c) => c.id !== conversationId),
+      }));
+      setSelectedConversationId((prev) => (prev === conversationId ? null : prev));
+      showToast('Conversa apagada com sucesso.');
+    } catch (err: any) {
+      showToast(err?.message || 'Erro ao apagar conversa.');
+    }
+  };
+
   return (
     <FoclientContext.Provider
       value={{
@@ -970,6 +985,7 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
         sendDirectWhatsAppTest,
         sendMessage,
         toggleConversationAI,
+        deleteConversation,
         sendPixChargeInChat,
         confirmPixPayment,
         updateContactStage,

@@ -25,7 +25,10 @@ import {
   softDeleteAppointment,
   updateAppointment,
 } from '../services/schedule.service';
-import { processDueReminders } from '../services/schedule-notifications.service';
+import {
+  processDueReminders,
+  sendManualAppointmentReminder,
+} from '../services/schedule-notifications.service';
 
 const appointmentStatusEnum = z.enum([
   'SCHEDULED',
@@ -804,6 +807,26 @@ export async function scheduleRoutes(app: FastifyInstance): Promise<void> {
       const { id } = request.params as { id: string };
       await prisma.scheduleBlock.deleteMany({ where: { id, tenantId: request.tenantId } });
       return reply.send({ ok: true });
+    }
+  );
+
+  app.post(
+    '/api/schedule/appointments/:id/send-reminder',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['Agenda Inteligente'],
+        summary: 'Dispara imediatamente lembrete de confirmação de presença via WhatsApp (1/2/3)',
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      try {
+        const result = await sendManualAppointmentReminder(request.tenantId, id);
+        return reply.send(result);
+      } catch (err: any) {
+        return reply.status(400).send({ error: err?.message || 'Erro ao enviar lembrete.' });
+      }
     }
   );
 

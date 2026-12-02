@@ -12,6 +12,7 @@ import {
   Send,
   ShieldCheck,
   Sparkles,
+  Trash2,
   User,
   UserCheck,
   X,
@@ -31,6 +32,7 @@ export function InboxScreen() {
     setSelectedConversationId,
     sendMessage,
     toggleConversationAI,
+    deleteConversation,
     sendPixChargeInChat,
     confirmPixPayment,
     updateContactStage,
@@ -49,6 +51,7 @@ export function InboxScreen() {
   const [copiedPixId, setCopiedPixId] = useState<string | null>(null);
   const [customTagInput, setCustomTagInput] = useState('');
   const [mobilePanel, setMobilePanel] = useState<'list' | 'chat' | 'crm'>('chat');
+  const [confirmDeleteConvId, setConfirmDeleteConvId] = useState<string | null>(null);
 
   const filteredConversations = useMemo(
     () => filterConversations(activeTenant.conversations, activeTenant.contacts, tab, search),
@@ -340,6 +343,15 @@ export function InboxScreen() {
                         <span>Devolver para IA</span>
                       </>
                     )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteConvId(activeConversation.id)}
+                    title="Apagar conversa inteira"
+                    aria-label="Apagar conversa inteira"
+                    className="p-2 rounded-lg border border-rose-200 dark:border-rose-800/70 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors"
+                  >
+                    <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
               </div>
@@ -864,6 +876,48 @@ export function InboxScreen() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Delete Entire Conversation Modal */}
+      {confirmDeleteConvId && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-[1px]"
+          onClick={() => setConfirmDeleteConvId(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2.5 text-rose-600 dark:text-rose-400">
+              <Trash2 className="w-5 h-5" />
+              <h3 className="text-sm font-bold">Apagar conversa inteira?</h3>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              Esta ação removerá permanentemente todas as mensagens e o histórico desta conversa do{' '}
+              <strong>Inbox Omnichannel</strong> (o contato continua salvo na aba Contatos &amp; LGPD).
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteConvId(null)}
+                className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const targetId = confirmDeleteConvId;
+                  setConfirmDeleteConvId(null);
+                  await deleteConversation(targetId);
+                }}
+                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition-colors"
+              >
+                Sim, apagar conversa
+              </button>
+            </div>
           </div>
         </div>
       )}

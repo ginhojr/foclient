@@ -460,12 +460,8 @@ export async function generateAgentReply(params: {
     });
   }
 
-  // 1a. ACTIVE WAITLIST OFFER OR REMINDER CONFIRMATION REPLY (only when NOT in mid-booking slot selection)
-  if (
-    ctx.awaiting !== 'select_date_or_slot' &&
-    ctx.awaiting !== 'confirm_booking' &&
-    ctx.awaiting !== 'select_service'
-  ) {
+  // 1a. ACTIVE WAITLIST OFFER OR REMINDER CONFIRMATION REPLY (ONLY when idle — never hijack numbered menu options!)
+  if (ctx.awaiting === 'none') {
     const waitlistReply = await handleWaitlistOfferReply({
       tenantId: params.tenantId,
       contactId: params.contactId,

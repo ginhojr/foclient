@@ -13,7 +13,7 @@ export function ChatModelSelector() {
   const { activeTenant } = useFoclient();
   const [open, setOpen] = useState(false);
   const [provider, setProvider] = useState<'GEMINI' | 'OPENROUTER'>('GEMINI');
-  const [model, setModel] = useState('gemini-2.0-flash');
+  const [model, setModel] = useState('gemini-3.1-flash-lite');
   const [freeOnly, setFreeOnly] = useState(true);
   const [geminiModels, setGeminiModels] = useState<LLMModelOption[]>([]);
   const [openRouterModels, setOpenRouterModels] = useState<LLMModelOption[]>([]);

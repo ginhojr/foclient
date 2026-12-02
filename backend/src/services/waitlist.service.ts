@@ -466,7 +466,7 @@ export async function handleReminderConfirmationReply(params: {
     where: {
       tenantId: params.tenantId,
       type: 'REMINDER',
-      status: { in: ['SENT', 'PENDING'] },
+      status: 'SENT',
       createdAt: { gte: since },
       appointment: {
         deletedAt: null,

@@ -267,10 +267,10 @@ export function isReserveIntent(normMsg: string): boolean {
 export function isServicesCatalogQuestion(userMessage: string): boolean {
   const norm = normalizeText(userMessage);
   return (
-    /\b(quais|qual|que|lista|listar|ver|tem|fazem)\b.*\b(servic\w*|servi\s*os|tratamento\w*|procedimento\w*|exame\w*|lente\w*|produto\w*|opcoes)\b/.test(
+    /\b(quais|qual|que|lista|listar|ver|tem|fazem|outros|outro|mais)\b.*\b(servic\w*|servi\s*os|tratamento\w*|procedimento\w*|exame\w*|lente\w*|produto\w*|opcoes)\b/.test(
       norm
     ) ||
-    /\b(o que voces fazem|servicos disponiveis|servico disponivel|servicos disponivel|quais servicos|quais sao os servicos|quais sao o servicos)\b/.test(
+    /\b(o que voces fazem|servicos disponiveis|servico disponivel|servicos disponivel|quais servicos|quais sao os servicos|quais sao o servicos|outros servicos)\b/.test(
       norm
     )
   );

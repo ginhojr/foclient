@@ -467,22 +467,29 @@ export async function aiAgentsRoutes(app: FastifyInstance): Promise<void> {
   // ============================================================================
   const GEMINI_STATIC_MODELS = [
     {
-      id: 'gemini-2.0-flash',
-      name: 'Gemini 2.0 Flash (Recomendado)',
+      id: 'gemini-3.1-flash-lite',
+      name: 'Gemini 3.1 Flash-Lite (Recomendado — Ativo)',
       provider: 'GEMINI',
       isFree: false,
       contextLength: 1000000,
     },
     {
-      id: 'gemini-2.5-flash',
-      name: 'Gemini 2.5 Flash',
+      id: 'gemini-flash-latest',
+      name: 'Gemini Flash Latest (Sempre Atualizado)',
       provider: 'GEMINI',
       isFree: false,
       contextLength: 1000000,
     },
     {
-      id: 'gemini-2.5-pro',
-      name: 'Gemini 2.5 Pro (Alta Complexidade)',
+      id: 'gemini-3-flash-preview',
+      name: 'Gemini 3 Flash Preview',
+      provider: 'GEMINI',
+      isFree: false,
+      contextLength: 1000000,
+    },
+    {
+      id: 'gemini-3.1-pro-preview',
+      name: 'Gemini 3.1 Pro Preview (Alta Complexidade)',
       provider: 'GEMINI',
       isFree: false,
       contextLength: 1000000,

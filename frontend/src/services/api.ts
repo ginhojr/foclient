@@ -243,6 +243,10 @@ export const api = {
       method: 'POST',
     }),
   exportContactsCsv: () => apiRequest<string>('/contacts/export'),
+  deleteConversation: (conversationId: string) =>
+    apiRequest(`/conversations/${conversationId}`, {
+      method: 'DELETE',
+    }),
 
   // AI Agents Studio
   getAIAgent: () => apiRequest('/ai-agents'),
@@ -378,6 +382,8 @@ export const api = {
   getScheduleNotifications: () => apiRequest('/schedule/notifications'),
   processScheduleReminders: () =>
     apiRequest('/schedule/notifications/process', { method: 'POST' }),
+  sendManualAppointmentReminder: (appointmentId: string) =>
+    apiRequest(`/schedule/appointments/${appointmentId}/send-reminder`, { method: 'POST' }),
   updateScheduleConfig: (payload: Record<string, unknown>) =>
     apiRequest('/schedule/config', {
       method: 'PUT',

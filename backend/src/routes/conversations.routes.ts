@@ -369,4 +369,55 @@ export async function conversationsRoutes(app: FastifyInstance): Promise<void> {
       return reply.send({ message: serializeMessage(updated) });
     }
   );
+
+  app.delete(
+    '/api/conversations/:id',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['Inbox & Chat'],
+        summary: 'Apaga uma conversa inteira e todas as suas mensagens no Inbox Omnichannel',
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+
+      const conv = await prisma.conversation.findFirst({
+        where: { id, tenantId: request.tenantId },
+        include: { contact: { select: { name: true, phone: true } } },
+      });
+
+      if (!conv) {
+        return reply.status(404).send({ error: 'Conversa não encontrada.' });
+      }
+
+      await prisma.conversation.delete({
+        where: { id: conv.id },
+      });
+
+      await prisma.auditLog
+        .create({
+          data: {
+            tenantId: request.tenantId,
+            userId: request.user?.sub ?? null,
+            action: 'CONVERSATION_DELETED',
+            entity: 'conversations',
+            entityId: conv.id,
+            metadata: {
+              contactName: conv.contact?.name ?? null,
+              contactPhone: conv.contact?.phone ?? null,
+            },
+            ipAddress: request.ip,
+          },
+        })
+        .catch(() => {});
+
+      emitToTenant(request.tenantId, 'conversation:deleted', {
+        tenantId: request.tenantId,
+        conversationId: conv.id,
+      });
+
+      return reply.send({ ok: true, deletedConversationId: conv.id });
+    }
+  );
 }

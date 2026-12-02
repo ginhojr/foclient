@@ -68,6 +68,19 @@ export class BaileysProvider implements IWhatsAppProvider {
   public readonly providerType = 'BAILEYS' as const;
   private sessions = new Map<string, TenantSessionRuntime>();
   private connectingLocks = new Map<string, Promise<WhatsAppStatusInfo>>();
+  private pendingAiBatches = new Map<
+    string,
+    {
+      timer: ReturnType<typeof setTimeout>;
+      tenantId: string;
+      conversationId: string;
+      remoteJid: string;
+      contactId: string;
+      contactName: string;
+      contactPhone: string;
+      messages: string[];
+    }
+  >();
 
   /**
    * Automatically restores all persisted Multi-Device sessions on server startup
@@ -583,101 +596,156 @@ export class BaileysProvider implements IWhatsAppProvider {
       message: serializeMessage(savedMsg),
     });
 
-    // 5. If Conversation is in BOT mode (IA Active), auto-reply on real WhatsApp!
+    // 5. If Conversation is in BOT mode (IA Active), debounce & aggregate consecutive client messages (3.5s window)
     if (conversation.status === 'BOT') {
-      const history = (fullConv?.messages ?? []).slice(-8).map((m) => ({
-        sender: m.senderName,
-        content: m.content,
-      }));
+      const batchKey = `${tenantId}:${conversation.id}`;
+      const existingBatch = this.pendingAiBatches.get(batchKey);
+      if (existingBatch) {
+        clearTimeout(existingBatch.timer);
+        existingBatch.messages.push(content);
+        existingBatch.remoteJid = remoteJid;
+      }
 
-      const aiResult = await generateAgentReply({
+      const aggregatedMessages = existingBatch ? existingBatch.messages : [content];
+      const timer = setTimeout(() => {
+        const batch = this.pendingAiBatches.get(batchKey);
+        if (!batch) return;
+        this.pendingAiBatches.delete(batchKey);
+        this.processAggregatedAIReply(batch).catch((err) =>
+          console.error('[BaileysProvider] Error processing aggregated AI reply:', err)
+        );
+      }, 3500);
+
+      this.pendingAiBatches.set(batchKey, {
+        timer,
         tenantId,
         conversationId: conversation.id,
-        userMessage: content,
+        remoteJid,
         contactId: contact.id,
         contactName: contact.name,
         contactPhone: contact.phone,
-        conversationHistory: history,
-      });
-
-      const tenant = await prisma.tenant.update({
-        where: { id: tenantId },
-        data: { aiInteractionsUsed: { increment: 1 } },
-        include: { aiAgent: true },
-      });
-
-      const agentName = tenant.aiAgent?.name ?? 'Clara IA';
-
-      // Send AI Reply back to real WhatsApp
-      let aiExternalId: string | undefined;
-      try {
-        const sent = await this.sendTextToJid(tenantId, remoteJid, aiResult.text);
-        aiExternalId = sent.externalId;
-      } catch (err) {
-        console.error('[BaileysProvider] Failed to send AI auto-reply on WhatsApp:', err);
-      }
-
-      const aiSavedMsg = await prisma.message.create({
-        data: {
-          tenantId,
-          conversationId: conversation.id,
-          senderType: 'AI',
-          senderName: agentName,
-          content: aiResult.text,
-          externalId: aiExternalId,
-        },
-      });
-
-      if (aiResult.triggeredHandoff) {
-        await prisma.conversation.update({
-          where: { id: conversation.id },
-          data: {
-            status: 'PENDING',
-            lastMessageAt: new Date(),
-          },
-        });
-
-        await prisma.message.create({
-          data: {
-            tenantId,
-            conversationId: conversation.id,
-            senderType: 'INTERNAL_NOTE',
-            senderName: 'Controle de Transbordo IA',
-            content: `Transbordo automático acionado: ${contact.name} solicitou humano ou demonstrou urgência.`,
-          },
-        });
-
-        emitToTenant(tenantId, 'conversation:handoff', {
-          tenantId,
-          conversationId: conversation.id,
-          contactName: contact.name,
-          reason: content,
-        });
-      } else {
-        await prisma.conversation.update({
-          where: { id: conversation.id },
-          data: { lastMessageAt: new Date() },
-        });
-      }
-
-      const updatedConv = await prisma.conversation.findUnique({
-        where: { id: conversation.id },
-        include: {
-          messages: {
-            include: { pixCharge: true },
-            orderBy: { createdAt: 'asc' },
-          },
-        },
-      });
-
-      emitToTenant(tenantId, 'message:new', {
-        tenantId,
-        conversationId: conversation.id,
-        contact: serializeContact(contact),
-        conversation: updatedConv ? serializeConversation(updatedConv) : null,
-        message: serializeMessage(aiSavedMsg),
+        messages: aggregatedMessages,
       });
     }
+  }
+
+  private async processAggregatedAIReply(batch: {
+    tenantId: string;
+    conversationId: string;
+    remoteJid: string;
+    contactId: string;
+    contactName: string;
+    contactPhone: string;
+    messages: string[];
+  }): Promise<void> {
+    const { tenantId, conversationId, remoteJid, contactId, contactName, contactPhone, messages } =
+      batch;
+
+    // Re-check latest conversation status in DB (in case human assumed during the 3.5s window or deleted)
+    const conv = await prisma.conversation.findFirst({
+      where: { id: conversationId, tenantId },
+      include: {
+        contact: true,
+        messages: {
+          include: { pixCharge: true },
+          orderBy: { createdAt: 'asc' },
+        },
+      },
+    });
+    if (!conv || conv.status !== 'BOT') return;
+
+    const combinedUserMessage = messages.join('\n').trim();
+    const history = conv.messages.slice(-10).map((m) => ({
+      sender: m.senderName,
+      content: m.content,
+    }));
+
+    const aiResult = await generateAgentReply({
+      tenantId,
+      conversationId: conv.id,
+      userMessage: combinedUserMessage,
+      contactId,
+      contactName,
+      contactPhone,
+      conversationHistory: history,
+    });
+
+    const tenant = await prisma.tenant.update({
+      where: { id: tenantId },
+      data: { aiInteractionsUsed: { increment: 1 } },
+      include: { aiAgent: true },
+    });
+
+    const agentName = tenant.aiAgent?.name ?? 'Clara IA';
+
+    let aiExternalId: string | undefined;
+    try {
+      const sent = await this.sendTextToJid(tenantId, remoteJid, aiResult.text);
+      aiExternalId = sent.externalId;
+    } catch (err) {
+      console.error('[BaileysProvider] Failed to send AI auto-reply on WhatsApp:', err);
+    }
+
+    const aiSavedMsg = await prisma.message.create({
+      data: {
+        tenantId,
+        conversationId: conv.id,
+        senderType: 'AI',
+        senderName: agentName,
+        content: aiResult.text,
+        externalId: aiExternalId,
+      },
+    });
+
+    if (aiResult.triggeredHandoff) {
+      await prisma.conversation.update({
+        where: { id: conv.id },
+        data: {
+          status: 'PENDING',
+          lastMessageAt: new Date(),
+        },
+      });
+
+      await prisma.message.create({
+        data: {
+          tenantId,
+          conversationId: conv.id,
+          senderType: 'INTERNAL_NOTE',
+          senderName: 'Controle de Transbordo IA',
+          content: `Transbordo automático acionado: ${contactName} solicitou humano ou demonstrou urgência.`,
+        },
+      });
+
+      emitToTenant(tenantId, 'conversation:handoff', {
+        tenantId,
+        conversationId: conv.id,
+        contactName,
+        reason: combinedUserMessage,
+      });
+    } else {
+      await prisma.conversation.update({
+        where: { id: conv.id },
+        data: { lastMessageAt: new Date() },
+      });
+    }
+
+    const updatedConv = await prisma.conversation.findUnique({
+      where: { id: conv.id },
+      include: {
+        messages: {
+          include: { pixCharge: true },
+          orderBy: { createdAt: 'asc' },
+        },
+      },
+    });
+
+    emitToTenant(tenantId, 'message:new', {
+      tenantId,
+      conversationId: conv.id,
+      contact: serializeContact(conv.contact),
+      conversation: updatedConv ? serializeConversation(updatedConv) : null,
+      message: serializeMessage(aiSavedMsg),
+    });
   }
 
   public async disconnect(tenantId: string): Promise<void> {

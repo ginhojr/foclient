@@ -2192,6 +2192,41 @@ export function ScheduleScreen() {
                 <span className="text-slate-400 block text-[11px]">Unidade</span>
                 <span className="font-medium">{selectedAppt.unitName || 'Matriz'}</span>
               </div>
+              <div className="col-span-2 pt-2 border-t border-slate-200/70 dark:border-slate-700/70 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-slate-400 block text-[11px]">Agendado em</span>
+                  <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
+                    {selectedAppt.createdAt
+                      ? new Date(selectedAppt.createdAt).toLocaleString('pt-BR', {
+                          day: '2-digit',
+                          month: '2-digit',
+                          year: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })
+                      : '—'}
+                  </span>
+                </div>
+                {selectedAppt.updatedAt &&
+                  selectedAppt.createdAt &&
+                  Math.abs(
+                    new Date(selectedAppt.updatedAt).getTime() -
+                      new Date(selectedAppt.createdAt).getTime()
+                  ) > 60000 && (
+                    <div className="text-right">
+                      <span className="text-slate-400 block text-[11px]">Última alteração</span>
+                      <span className="font-mono text-slate-600 dark:text-slate-300">
+                        {new Date(selectedAppt.updatedAt).toLocaleString('pt-BR', {
+                          day: '2-digit',
+                          month: '2-digit',
+                          year: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                    </div>
+                  )}
+              </div>
             </div>
 
             {selectedAppt.notes && (
@@ -2261,7 +2296,32 @@ export function ScheduleScreen() {
                 )}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                {selectedAppt.status !== 'CANCELLED' &&
+                  selectedAppt.status !== 'COMPLETED' &&
+                  selectedAppt.clientPhone && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const res = await api.sendManualAppointmentReminder(selectedAppt.id);
+                          notify(
+                            res.sent ? 'ok' : 'err',
+                            res.sent
+                              ? 'Lembrete de confirmação (1/2/3) enviado via WhatsApp!'
+                              : res.errorMessage ||
+                                  'Lembrete registrado (verifique se o WhatsApp está conectado).'
+                          );
+                        } catch (err: any) {
+                          notify('err', err?.message || 'Erro ao enviar lembrete.');
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-emerald-300 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-semibold"
+                    >
+                      <Bell className="w-3.5 h-3.5" />
+                      Enviar Lembrete
+                    </button>
+                  )}
                 {selectedAppt.status !== 'CANCELLED' && (
                   <button
                     type="button"

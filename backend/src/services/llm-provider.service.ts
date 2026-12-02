@@ -141,13 +141,29 @@ export async function fetchOpenRouterCatalog(freeOnly = false): Promise<OpenRout
 
 async function callGemini(apiKey: string, model: string, systemPrompt: string, userPrompt: string) {
   const ai = new GoogleGenAI({ apiKey });
-  const response = await ai.models.generateContent({
-    model: model || env.GEMINI_MODEL,
-    contents: `${systemPrompt}\n\n${userPrompt}`,
-  });
-  const text = response.text?.trim();
-  if (!text) throw new Error('Gemini returned empty response');
-  return { text, promptTokens: 0, outputTokens: 0 };
+  const rawModel = model || env.GEMINI_MODEL || 'gemini-3.1-flash-lite';
+  const deprecatedSet = new Set(['gemini-2.0-flash', 'gemini-2.5-flash', 'gemini-2.5-flash-lite']);
+  const primaryModel = deprecatedSet.has(rawModel) ? 'gemini-3.1-flash-lite' : rawModel;
+  const candidates = Array.from(
+    new Set([primaryModel, 'gemini-3.1-flash-lite', 'gemini-flash-latest', 'gemini-3-flash-preview'])
+  );
+
+  let lastErr: unknown = null;
+  for (const candidate of candidates) {
+    try {
+      const response = await ai.models.generateContent({
+        model: candidate,
+        contents: `${systemPrompt}\n\n${userPrompt}`,
+      });
+      const text = response.text?.trim();
+      if (text) {
+        return { text, promptTokens: 0, outputTokens: 0 };
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr ?? new Error('Gemini returned empty response');
 }
 
 async function callOpenRouter(
