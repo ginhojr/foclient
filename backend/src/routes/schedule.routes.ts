@@ -6,11 +6,19 @@ import { prisma } from '../lib/prisma';
 import { emitToTenant } from '../lib/socket';
 import { authenticate, requireRoles } from '../middlewares/auth';
 import {
+  addToWaitlist,
+  cancelWaitlistEntry,
+  getWaitlistMetrics,
+  listWaitlistEntries,
+} from '../services/waitlist.service';
+import {
   cancelAppointment,
   createAppointment,
   ensureTenantScheduleDefaults,
   getAvailableSlots,
   listAppointments,
+  notifyAffectedAppointmentsByBlock,
+  previewBlockImpact,
   ScheduleActor,
   ScheduleConflictError,
   ScheduleValidationError,
@@ -123,10 +131,14 @@ const professionalSchema = z.object({
 
 const serviceSchema = z.object({
   name: z.string().min(2),
+  category: z.string().optional().default('Geral'),
   description: z.string().optional().default(''),
   durationMinutes: z.coerce.number().int().min(5).max(480).default(45),
   bufferMinutes: z.coerce.number().int().min(0).max(120).default(10),
   price: z.coerce.number().min(0).default(0),
+  deliveryTime: z.string().optional().default(''),
+  requirements: z.string().optional().default(''),
+  availabilityRules: z.record(z.string(), z.any()).nullable().optional(),
   color: z.string().optional().default('#0ea5e9'),
   isActive: z.boolean().optional().default(true),
 });
@@ -667,7 +679,13 @@ export async function scheduleRoutes(app: FastifyInstance): Promise<void> {
       if (!parsed.success) return reply.status(400).send({ error: 'Dados do serviço inválidos.' });
 
       const service = await prisma.scheduleService.create({
-        data: { tenantId: request.tenantId, ...parsed.data },
+        data: {
+          tenantId: request.tenantId,
+          ...parsed.data,
+          availabilityRules: parsed.data.availabilityRules
+            ? (parsed.data.availabilityRules as unknown as Prisma.InputJsonValue)
+            : Prisma.JsonNull,
+        },
       });
       return reply.status(201).send({ service });
     }
@@ -686,7 +704,70 @@ export async function scheduleRoutes(app: FastifyInstance): Promise<void> {
     }
   );
 
-  // 9. BLOCKS / HOLIDAYS CRUD
+  // 9. BLOCKS / HOLIDAYS CRUD + IMPACT PREVIEW + NOTIFY AFFECTED
+  app.post(
+    '/api/schedule/blocks/preview',
+    {
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
+      schema: {
+        tags: ['Agenda Inteligente'],
+        summary: 'Verifica quantos agendamentos/clientes serão afetados antes de confirmar um bloqueio',
+      },
+    },
+    async (request, reply) => {
+      const schema = z.object({
+        startAt: z.string().datetime({ offset: true }),
+        endAt: z.string().datetime({ offset: true }),
+        professionalId: z.string().uuid().nullable().optional(),
+        unitId: z.string().uuid().nullable().optional(),
+      });
+      const parsed = schema.safeParse(request.body);
+      if (!parsed.success) return reply.status(400).send({ error: 'Período de bloqueio inválido.' });
+
+      const impact = await previewBlockImpact({
+        tenantId: request.tenantId,
+        startAt: new Date(parsed.data.startAt),
+        endAt: new Date(parsed.data.endAt),
+        professionalId: parsed.data.professionalId ?? null,
+        unitId: parsed.data.unitId ?? null,
+      });
+      return reply.send(impact);
+    }
+  );
+
+  app.post(
+    '/api/schedule/blocks/:id/notify-affected',
+    {
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
+      schema: {
+        tags: ['Agenda Inteligente'],
+        summary: 'Envia aviso via WhatsApp com opções de reagendamento aos clientes afetados pelo bloqueio',
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const schema = z.object({
+        appointmentIds: z.array(z.string().uuid()).min(1),
+        customMessage: z.string().optional(),
+      });
+      const parsed = schema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Selecione ao menos um agendamento afetado.' });
+      }
+      try {
+        const res = await notifyAffectedAppointmentsByBlock({
+          tenantId: request.tenantId,
+          blockId: id,
+          appointmentIds: parsed.data.appointmentIds,
+          customMessage: parsed.data.customMessage,
+        });
+        return reply.send(res);
+      } catch (err) {
+        return handleScheduleError(err, reply);
+      }
+    }
+  );
+
   app.post(
     '/api/schedule/blocks',
     {
@@ -723,6 +804,82 @@ export async function scheduleRoutes(app: FastifyInstance): Promise<void> {
       const { id } = request.params as { id: string };
       await prisma.scheduleBlock.deleteMany({ where: { id, tenantId: request.tenantId } });
       return reply.send({ ok: true });
+    }
+  );
+
+  // 10. WAITLIST & SLOT RECOVERY
+  app.get(
+    '/api/schedule/waitlist',
+    {
+      preHandler: [authenticate],
+      schema: { tags: ['Agenda Inteligente'], summary: 'Lista fila de espera e encaixes da empresa' },
+    },
+    async (request, reply) => {
+      const { status } = request.query as { status?: any };
+      const [entries, metrics] = await Promise.all([
+        listWaitlistEntries(request.tenantId, status),
+        getWaitlistMetrics(request.tenantId),
+      ]);
+      return reply.send({ entries, metrics });
+    }
+  );
+
+  app.get(
+    '/api/schedule/waitlist/metrics',
+    {
+      preHandler: [authenticate],
+      schema: { tags: ['Agenda Inteligente'], summary: 'Métricas de recuperação de horários da fila de espera' },
+    },
+    async (request, reply) => {
+      const metrics = await getWaitlistMetrics(request.tenantId);
+      return reply.send({ metrics });
+    }
+  );
+
+  app.post(
+    '/api/schedule/waitlist',
+    {
+      preHandler: [authenticate],
+      schema: { tags: ['Agenda Inteligente'], summary: 'Adiciona cliente à fila de espera inteligente' },
+    },
+    async (request, reply) => {
+      const schema = z.object({
+        contactId: z.string().uuid().nullable().optional(),
+        clientName: z.string().min(2),
+        clientPhone: z.string().min(6),
+        serviceId: z.string().uuid().nullable().optional(),
+        serviceName: z.string().min(2),
+        professionalId: z.string().uuid().nullable().optional(),
+        unitId: z.string().uuid().nullable().optional(),
+        preferredDate: z.string().nullable().optional(),
+        preferredPeriod: z.string().nullable().optional(),
+        preferredTime: z.string().nullable().optional(),
+        priority: z.number().int().min(0).max(10).optional(),
+        notes: z.string().nullable().optional(),
+      });
+      const parsed = schema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Dados inválidos para fila de espera.' });
+      }
+      const entry = await addToWaitlist({
+        tenantId: request.tenantId,
+        ...parsed.data,
+      });
+      return reply.status(201).send({ entry });
+    }
+  );
+
+  app.delete(
+    '/api/schedule/waitlist/:id',
+    {
+      preHandler: [authenticate],
+      schema: { tags: ['Agenda Inteligente'], summary: 'Cancela entrada na fila de espera' },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const entry = await cancelWaitlistEntry(request.tenantId, id);
+      if (!entry) return reply.status(404).send({ error: 'Registro não encontrado.' });
+      return reply.send({ ok: true, entry });
     }
   );
 }

@@ -1,16 +1,27 @@
-import { GoogleGenAI } from '@google/genai';
-import { Professional, ScheduleService, Unit } from '@prisma/client';
-import { env } from '../config/env';
-import { decryptSecret } from '../lib/crypto';
+import { HealthInsurance, Professional, ScheduleService, Unit } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import {
   buildReadableAiSummary,
   ConversationAIContext,
   extractFactsFromMessage,
   loadConversationContext,
+  PresentedOption,
   saveConversationContext,
 } from './conversation-context.service';
-import { handleAIScheduleTool, isScheduleIntentMessage } from './schedule-ai-tools.service';
+import { generateWithConfiguredLLM } from './llm-provider.service';
+import { detectConfirmedOrderAndPrepareApproval } from './optical.service';
+import {
+  handleAIScheduleTool,
+  isAffirmativeResponse,
+  isScheduleIntentMessage,
+  isServicesCatalogQuestion,
+} from './schedule-ai-tools.service';
+import { loadSkillBundleForSegment } from './skill-loader.service';
+import {
+  addToWaitlist,
+  handleReminderConfirmationReply,
+  handleWaitlistOfferReply,
+} from './waitlist.service';
 
 export interface KnowledgeDoc {
   id: string;
@@ -180,7 +191,7 @@ export async function generateAgentReply(params: {
     knowledgeBase?: KnowledgeDoc[];
   };
 }): Promise<AIReplyResult> {
-  const [tenant, services, professionals, units, scheduleConfig] = await Promise.all([
+  const [tenant, services, professionals, units, scheduleConfig, insurances] = await Promise.all([
     prisma.tenant.findUnique({
       where: { id: params.tenantId },
       include: { aiAgent: true },
@@ -198,6 +209,10 @@ export async function generateAgentReply(params: {
       orderBy: { createdAt: 'asc' },
     }),
     prisma.scheduleConfig.findUnique({ where: { tenantId: params.tenantId } }),
+    prisma.healthInsurance.findMany({
+      where: { tenantId: params.tenantId },
+      orderBy: { name: 'asc' },
+    }),
   ]);
 
   const tenantName = tenant?.name ?? 'FOCLIENT';
@@ -237,12 +252,16 @@ export async function generateAgentReply(params: {
     conversationHistory: params.conversationHistory,
   });
 
-  const { updated: ctx, isResumingAfterPause, isPureGreeting, extractedNow } =
-    extractFactsFromMessage(loadedCtx, params.userMessage);
+  const cleanedUserMessage = params.userMessage
+    .replace(/^\[Áudio transcrito\]:\s*/i, '')
+    .trim();
 
-  const norm = normalizeText(params.userMessage);
+  const { updated: ctx, isResumingAfterPause, isPureGreeting, extractedNow } =
+    extractFactsFromMessage(loadedCtx, cleanedUserMessage);
+
+  const norm = normalizeText(cleanedUserMessage);
   const tokens = expandQueryTokens(norm);
-  const isScheduleMsg = isScheduleIntentMessage(params.userMessage);
+  const isScheduleMsg = isScheduleIntentMessage(params.userMessage, ctx);
   const isFrustrated =
     !isScheduleMsg && FRUSTRATION_KEYWORDS.some((kw) => norm.includes(kw));
   const wantsPix = PIX_KEYWORDS.some((kw) => norm.includes(kw));
@@ -250,6 +269,11 @@ export async function generateAgentReply(params: {
   const mentionsAudio = AUDIO_KEYWORDS.some((kw) => norm.includes(kw));
   const asksLocation = LOCATION_KEYWORDS.some((kw) => norm.includes(kw));
   const asksHours = HOURS_KEYWORDS.some((kw) => norm.includes(kw));
+  const asksServicesCatalog = isServicesCatalogQuestion(params.userMessage);
+  const asksInsurance =
+    /\b(convenio|convenios|plano|planos|unimed|bradesco|sulamerica|amil|odonto|reembolso|particular)\b/.test(
+      norm
+    );
 
   const { matchedService, matchedProfessional, matchedDoc } = matchTenantCatalog({
     tokens,
@@ -261,6 +285,8 @@ export async function generateAgentReply(params: {
   // Update detected topic in memory
   if (matchedService) {
     ctx.topic = matchedService.name;
+    ctx.pendingServiceId = matchedService.id;
+    ctx.pendingServiceName = matchedService.name;
   } else if (norm.includes('aparelho')) {
     ctx.topic = segmentProfile === 'clinic' ? 'aparelhos / ortodontia' : 'aparelhos';
   } else if (norm.includes('implante')) {
@@ -286,9 +312,142 @@ export async function generateAgentReply(params: {
     return { ...result, context: ctx };
   };
 
+  // Helper to list real tenant services with numbered options
+  const buildServicesCatalogReply = () => {
+    if (services.length === 0) {
+      ctx.awaiting = 'confirm_handoff';
+      return 'No momento ainda não tenho o catálogo de serviços cadastrado aqui. Deseja falar com um de nossos atendentes?\n\n1. Sim, falar com atendente';
+    }
+    const opts: PresentedOption[] = services.map((s, idx) => ({
+      index: idx + 1,
+      type: 'service',
+      label: s.name,
+      serviceId: s.id,
+      serviceName: s.name,
+    }));
+    ctx.presentedOptions = opts;
+    ctx.awaiting = 'select_service';
+    const lines = services
+      .map((s, idx) => {
+        const priceLabel = s.requiresInPersonQuote
+          ? 'Orçamento presencial'
+          : s.price > 0
+            ? formatBRL(s.price)
+            : 'Consulte';
+        return `${idx + 1}. *${s.name}* (${s.durationMinutes} min · ${priceLabel})`;
+      })
+      .join('\n');
+    return `Aqui na ${tenantName} temos estes serviços cadastrados:\n\n${lines}\n\nQual número ou serviço você gostaria de consultar ou agendar?`;
+  };
+
+  // Helper: deterministic Health Insurance lookup (never invents coverage!)
+  const handleInsuranceQuery = (): string | null => {
+    if (!asksInsurance) return null;
+    if (insurances.length === 0) return null;
+
+    const matchedIns: HealthInsurance | undefined = insurances.find((ins) => {
+      const insNorm = normalizeText(ins.name);
+      const firstWord = insNorm.split(/\s+/)[0];
+      return norm.includes(insNorm) || (firstWord.length >= 4 && norm.includes(firstWord));
+    });
+
+    if (matchedIns) {
+      if (!matchedIns.isAccepted) {
+        return `No momento não atendemos diretamente pelo convênio *${matchedIns.name}*. ${matchedIns.restrictions || matchedIns.conditions || 'Podemos atender no particular com emissão de nota fiscal para reembolso.'} Gostaria de ver nossos horários ou valores particulares?`;
+      }
+      const cov =
+        matchedIns.coveredServices.length > 0
+          ? `Procedimentos cobertos: ${matchedIns.coveredServices.join(', ')}.`
+          : '';
+      const priv =
+        matchedIns.privateOnlyServices.length > 0
+          ? ` Exclusivamente particulares: ${matchedIns.privateOnlyServices.join(', ')}.`
+          : '';
+      const unitInfo =
+        matchedIns.acceptedUnits.length > 0
+          ? ` Atendido em: ${matchedIns.acceptedUnits.join(' e ')}.`
+          : '';
+      return `Sim, aceitamos *${matchedIns.name}*! ${cov}${priv}${unitInfo} Quer que eu consulte horários disponíveis para você?`;
+    }
+
+    const accepted = insurances.filter((i) => i.isAccepted);
+    if (accepted.length === 0) {
+      return `No momento trabalhamos exclusivamente com atendimento particular aqui na ${tenantName}. Emitimos nota fiscal para reembolso!`;
+    }
+    const listStr = accepted.map((i) => `*${i.name}*`).join(', ');
+    const samplePrivate = accepted[0]?.privateOnlyServices?.slice(0, 3).join(', ');
+    return (
+      `Aceitamos os seguintes convênios aqui na ${tenantName}: ${listStr}.\n` +
+      (samplePrivate
+        ? `Procedimentos como *${samplePrivate}* são realizados apenas no particular, enquanto consultas clínicas e prevenção possuem cobertura conforme o plano.\n`
+        : '') +
+      `Qual é o seu convênio ou procedimento de interesse?`
+    );
+  };
+
+  // 0a. Handle confirmation of human handoff ("Sim" or "1" after AI offered human)
+  if (ctx.awaiting === 'confirm_handoff') {
+    if (isAffirmativeResponse(norm) || /^1\.?$/.test(norm)) {
+      ctx.awaiting = 'none';
+      ctx.stage = 'handoff';
+      return finalize({
+        text: `Perfeito! Já estou chamando um atendente da equipe da ${tenantName} para falar com você agora mesmo.`,
+        triggeredHandoff: true,
+        includedPixOffer: false,
+        provider: 'humanized-conversational-engine',
+      });
+    }
+    if (/^2\.?$/.test(norm) || asksServicesCatalog) {
+      ctx.awaiting = 'none';
+      return finalize({
+        text: buildServicesCatalogReply(),
+        triggeredHandoff: false,
+        includedPixOffer: false,
+        provider: 'humanized-conversational-engine',
+      });
+    }
+    ctx.awaiting = 'none';
+  }
+
+  // 0b. Handle numbered selection when awaiting service choice
+  if (ctx.awaiting === 'select_service') {
+    const numMatch = norm.match(/^(\d{1,2})\.?$/);
+    const pickedOpt = numMatch
+      ? ctx.presentedOptions.find((o) => o.index === Number(numMatch[1]) && o.type === 'service')
+      : undefined;
+    const chosenSvc = pickedOpt?.serviceId
+      ? services.find((s) => s.id === pickedOpt.serviceId)
+      : matchedService;
+
+    if (chosenSvc) {
+      ctx.pendingServiceId = chosenSvc.id;
+      ctx.pendingServiceName = chosenSvc.name;
+      ctx.topic = chosenSvc.name;
+      ctx.awaiting = 'confirm_check_availability';
+      const desc = chosenSvc.description ? ` ${chosenSvc.description}` : '';
+      const priceText = chosenSvc.requiresInPersonQuote
+        ? ` Este procedimento tem *orçamento definido presencialmente* após avaliação clínica.`
+        : chosenSvc.price > 0
+          ? ` Valor: ${formatBRL(chosenSvc.price)}.`
+          : '';
+      const unitSummary =
+        chosenSvc.requiresInPersonQuote && units.length > 0
+          ? `\n📍 Atendemos em: ${units.map((u) => `${u.name} (${u.address})`).join(' | ')}.`
+          : '';
+      const deliveryText = chosenSvc.deliveryTime ? ` Prazo: ${chosenSvc.deliveryTime}.` : '';
+      return finalize({
+        text: `Ótima escolha! *${chosenSvc.name}* (${chosenSvc.durationMinutes} min).${desc}${priceText}${deliveryText}${unitSummary}\n\nDeseja que eu consulte os horários livres na nossa agenda?\n1. Sim, ver horários\n2. Falar com atendente`,
+        triggeredHandoff: false,
+        includedPixOffer: false,
+        provider: 'humanized-conversational-engine',
+      });
+    }
+  }
+
   // 1. IMMEDIATE HUMAN HANDOFF ON FRUSTRATION OR EXPLICIT HUMAN REQUEST
   if (isFrustrated && handoffOnFrustration) {
     ctx.stage = 'handoff';
+    ctx.awaiting = 'none';
     const text =
       norm.includes('humano') || norm.includes('atendente') || norm.includes('transferir')
         ? `Claro! Já estou chamando um especialista da nossa equipe aqui na ${tenantName} para continuar com você agora mesmo.`
@@ -301,13 +460,160 @@ export async function generateAgentReply(params: {
     });
   }
 
-  // 2. REAL SHARED SCHEDULE TOOL (Zero hallucination, real DB validation)
+  // 1a. ACTIVE WAITLIST OFFER OR REMINDER CONFIRMATION REPLY (only when NOT in mid-booking slot selection)
+  if (
+    ctx.awaiting !== 'select_date_or_slot' &&
+    ctx.awaiting !== 'confirm_booking' &&
+    ctx.awaiting !== 'select_service'
+  ) {
+    const waitlistReply = await handleWaitlistOfferReply({
+      tenantId: params.tenantId,
+      contactId: params.contactId,
+      contactPhone: params.contactPhone,
+      userMessage: params.userMessage,
+    });
+    if (waitlistReply.handled && waitlistReply.replyText) {
+      return finalize({
+        text: waitlistReply.replyText,
+        triggeredHandoff: false,
+        includedPixOffer: false,
+        appointmentId: waitlistReply.appointmentId,
+        provider: 'schedule-tool',
+      });
+    }
+
+    const reminderReply = await handleReminderConfirmationReply({
+      tenantId: params.tenantId,
+      contactId: params.contactId,
+      contactPhone: params.contactPhone,
+      userMessage: params.userMessage,
+    });
+    if (reminderReply.handled && reminderReply.replyText) {
+      if (reminderReply.action === 'RESCHEDULE_REQUESTED') {
+        ctx.stage = 'scheduling';
+        ctx.awaiting = 'select_date_or_slot';
+      }
+      return finalize({
+        text: reminderReply.replyText,
+        triggeredHandoff: false,
+        includedPixOffer: false,
+        appointmentId: reminderReply.appointmentId,
+        provider: 'schedule-tool',
+      });
+    }
+  }
+
+  // 1a-bis. EXPLICIT WAITLIST REGISTRATION ("encaixe", "lista de espera")
+  if (
+    /\b(lista de espera|fila de espera|encaixe|me avise se abrir|avisa se abrir|desistencia)\b/.test(
+      norm
+    )
+  ) {
+    const svc = matchedService ?? (ctx.pendingServiceId ? services.find((s) => s.id === ctx.pendingServiceId) : null) ?? services[0];
+    if (params.contactPhone) {
+      await addToWaitlist({
+        tenantId: params.tenantId,
+        contactId: params.contactId ?? null,
+        clientName: params.contactName || 'Cliente WhatsApp',
+        clientPhone: params.contactPhone,
+        serviceId: svc?.id ?? null,
+        serviceName: svc?.name ?? 'Atendimento Geral',
+        professionalId: matchedProfessional?.id ?? ctx.pendingProfessionalId ?? null,
+        unitId: ctx.pendingUnitId ?? null,
+        notes: `Solicitado via WhatsApp: "${params.userMessage}"`,
+      });
+      return finalize({
+        text: `Prontinho! Cadastrei você na nossa *lista de espera inteligente* para *${svc?.name ?? 'atendimento'}*. Assim que surgir uma desistência ou horário de encaixe, eu te aviso imediatamente por aqui!`,
+        triggeredHandoff: false,
+        includedPixOffer: false,
+        provider: 'schedule-tool',
+      });
+    }
+  }
+
+  // 1b. PRIORITY: Explicit services catalog question ("Quais os serviços disponível?") OR replying "Serviço" to change booking
+  const isBareFieldChange =
+    /^(servico|servicos|tratamento|procedimento|alterar servico|mudar servico|trocar servico)$/.test(
+      norm
+    );
+  const isBareUnitChange = /^(unidade|unidades|local|endereco|alterar unidade|mudar unidade)$/.test(
+    norm
+  );
+  const isBareDateTimeChange =
+    /^(data|horario|hora|dia|alterar data|alterar horario|mudar data|mudar horario)$/.test(norm);
+
+  if (asksServicesCatalog || isBareFieldChange) {
+    ctx.stage = 'discovery';
+    return finalize({
+      text: buildServicesCatalogReply(),
+      triggeredHandoff: false,
+      includedPixOffer: false,
+      provider: 'humanized-conversational-engine',
+    });
+  }
+
+  if (isBareUnitChange && units.length > 0) {
+    const unitLines = units
+      .map((u, idx) => `${idx + 1}. *${u.name}*${u.address ? ` — ${u.address}` : ''}`)
+      .join('\n');
+    return finalize({
+      text: `Claro! Temos estas unidades disponíveis:\n\n${unitLines}\n\nQual unidade você prefere?`,
+      triggeredHandoff: false,
+      includedPixOffer: false,
+      provider: 'humanized-conversational-engine',
+    });
+  }
+
+  if (isBareDateTimeChange) {
+    ctx.stage = 'scheduling';
+    ctx.awaiting = 'select_date_or_slot';
+    return finalize({
+      text: 'Perfeito! Para qual nova data ou horário você gostaria de alterar?',
+      triggeredHandoff: false,
+      includedPixOffer: false,
+      provider: 'schedule-tool',
+    });
+  }
+
+  // 1c. PRIORITY: Health Insurance lookup ("Convênio médico", "Vocês aceitam Bradesco?")
+  const insuranceReply = handleInsuranceQuery();
+  if (insuranceReply) {
+    ctx.stage = 'discovery';
+    ctx.awaiting = 'confirm_check_availability';
+    return finalize({
+      text: insuranceReply,
+      triggeredHandoff: false,
+      includedPixOffer: false,
+      provider: 'humanized-conversational-engine',
+    });
+  }
+
+  // 1d. OPTICS / SUPPLIER CONFIRMED-ORDER DETECTION (creates PENDING Human Approval, NEVER auto-sends!)
+  const confirmedOrder = await detectConfirmedOrderAndPrepareApproval({
+    tenantId: params.tenantId,
+    contactId: params.contactId,
+    conversationId: params.conversationId,
+    clientName: params.contactName || 'Cliente WhatsApp',
+    clientPhone: params.contactPhone || '',
+    userMessage: params.userMessage,
+  });
+  if (confirmedOrder.detected && confirmedOrder.replyText) {
+    return finalize({
+      text: confirmedOrder.replyText,
+      triggeredHandoff: false,
+      includedPixOffer: false,
+      provider: 'humanized-conversational-engine',
+    });
+  }
+
+  // 2. REAL SHARED SCHEDULE TOOL (Zero hallucination, real DB validation, full state continuity)
   if (isScheduleMsg) {
     const schedResult = await handleAIScheduleTool({
       tenantId: params.tenantId,
       tenantName,
       agentName: rawAgentName,
       userMessage: params.userMessage,
+      ctx,
       contactId: params.contactId,
       contactName: params.contactName,
       contactPhone: params.contactPhone,
@@ -326,78 +632,100 @@ export async function generateAgentReply(params: {
     }
   }
 
-  // 3. REAL GEMINI LLM (when API key is configured, enriched with strict anti-robot rules & real tenant catalog)
-  let apiKey = env.GEMINI_API_KEY?.trim() || '';
-  if (!apiKey && dbAgent?.encryptedApiKey) {
-    try {
-      apiKey = decryptSecret(dbAgent.encryptedApiKey);
-    } catch {
-      apiKey = '';
-    }
+  // 2b. Explicit services catalog question ("Quais serviços vocês têm?", "Qual servi os vocês tem?")
+  if (asksServicesCatalog) {
+    ctx.stage = 'discovery';
+    return finalize({
+      text: buildServicesCatalogReply(),
+      triggeredHandoff: false,
+      includedPixOffer: false,
+      provider: 'humanized-conversational-engine',
+    });
   }
 
-  if (apiKey) {
-    try {
-      const ai = new GoogleGenAI({ apiKey });
-      const ragContext =
-        knowledgeBase.length > 0
-          ? knowledgeBase.map((d) => `- [${d.title}]: ${d.snippet}`).join('\n')
-          : 'Nenhum documento adicional.';
-      const servicesContext =
-        services.length > 0
-          ? services
-              .map(
-                (s) =>
-                  `- ${s.name} (${s.durationMinutes} min${s.price > 0 ? `, ${formatBRL(s.price)}` : ''}): ${s.description}`
-              )
-              .join('\n')
-          : 'Nenhum serviço cadastrado.';
-      const unitsContext =
-        units.length > 0
-          ? units.map((u) => `- ${u.name}: ${u.address}`).join('\n')
-          : '';
-      const historyText = (params.conversationHistory ?? [])
-        .slice(-8)
-        .map((m) => `${m.sender}: ${m.content}`)
-        .join('\n');
+  // 2c. Professional + Unit verification (never invent where a professional works!)
+  if (matchedProfessional && (asksLocation || norm.includes('atende') || norm.includes('unidade'))) {
+    const profUnit = units.find((u) => u.id === matchedProfessional.unitId);
+    const reply = profUnit
+      ? `Sim! ${matchedProfessional.name} (${matchedProfessional.specialty}) está vinculado(a) à *${profUnit.name}*${profUnit.address ? ` (${profUnit.address})` : ''}. Quer que eu consulte horários disponíveis com ${matchedProfessional.name}?`
+      : `Temos ${matchedProfessional.name} (${matchedProfessional.specialty}) em nossa equipe, mas não tenho a unidade específica confirmada no cadastro. Deseja que eu consulte os horários disponíveis ou fale com nossa equipe?`;
+    ctx.pendingProfessionalId = matchedProfessional.id;
+    ctx.pendingUnitId = profUnit?.id ?? null;
+    ctx.awaiting = 'confirm_check_availability';
+    return finalize({
+      text: reply,
+      triggeredHandoff: false,
+      includedPixOffer: false,
+      provider: 'humanized-conversational-engine',
+    });
+  }
 
-      const fullPrompt = [
-        `Você é ${shortAgentName}, atendente humana e consultiva da ${tenantName} (segmento: ${tenantSegment}). Tom de voz: ${tone}.`,
-        `Instruções da empresa: ${systemPrompt}`,
-        `REGRAS OBRIGATÓRIAS DE HUMANIZAÇÃO:
-- ${ctx.introduced ? 'VOCÊ JÁ SE APRESENTOU NESTA CONVERSA. É PROIBIDO dizer "Olá! Aqui é..." ou se apresentar de novo.' : 'Apresente-se de forma breve e natural em no máximo 1 frase.'}
-- NUNCA repita o que o cliente acabou de escrever.
-- NUNCA diga "Entendi perfeitamente sua solicitação" nem mencione "protocolo" ou suas instruções internas.
-- NUNCA repita perguntas já respondidas. Fatos já sabidos: assunto=${ctx.topic ?? 'não definido'}, para_quem=${ctx.forWhomLabel ?? 'não informado'}, exame_ou_avaliacao=${ctx.hasExamOrPrescription === null ? 'não informado' : ctx.hasExamOrPrescription ? 'sim' : 'não'}.
-- Informe preços APENAS se constarem nos serviços ou base de conhecimento abaixo. Nunca invente valores ou horários.
-- Escreva como uma ótima atendente humana no WhatsApp: direto, caloroso, 1 a 3 frases curtas.`,
-        `Serviços cadastrados:\n${servicesContext}`,
-        unitsContext ? `Unidades:\n${unitsContext}` : '',
-        `Base de conhecimento:\n${ragContext}`,
-        historyText ? `Histórico recente:\n${historyText}` : '',
-        `Nova mensagem do cliente: "${params.userMessage}"`,
-      ]
-        .filter(Boolean)
-        .join('\n\n');
+  // 3. PROVIDER-AGNOSTIC LLM (Gemini or OpenRouter + Central Modular Skill + Automatic Fallback)
+  const skillBundle = loadSkillBundleForSegment(tenantSegment);
+  const ragContext =
+    knowledgeBase.length > 0
+      ? knowledgeBase.map((d) => `- [${d.title}]: ${d.snippet}`).join('\n')
+      : 'Nenhum documento adicional.';
+  const servicesContext =
+    services.length > 0
+      ? services
+          .map(
+            (s) =>
+              `- ${s.name} (${s.durationMinutes} min, ${s.requiresInPersonQuote ? 'orçamento presencial' : s.price > 0 ? formatBRL(s.price) : 'consulte'}): ${s.description}`
+          )
+          .join('\n')
+      : 'Nenhum serviço cadastrado.';
+  const unitsContext =
+    units.length > 0 ? units.map((u) => `- ${u.name}: ${u.address}`).join('\n') : '';
+  const insurancesContext =
+    insurances.length > 0
+      ? insurances
+          .map(
+            (i) =>
+              `- ${i.name} (${i.isAccepted ? 'ACEITO' : 'NÃO ACEITO'}): cobertos=[${i.coveredServices.join(', ')}], particulares=[${i.privateOnlyServices.join(', ')}]`
+          )
+          .join('\n')
+      : '';
+  const historyText = (params.conversationHistory ?? [])
+    .slice(-8)
+    .map((m) => `${m.sender}: ${m.content}`)
+    .join('\n');
 
-      const response = await ai.models.generateContent({
-        model: env.GEMINI_MODEL,
-        contents: fullPrompt,
-      });
+  const llmSystemPrompt = [
+    skillBundle.combinedPrompt,
+    `Você é ${shortAgentName}, atendente da ${tenantName} (${tenantSegment}). Tom: ${tone}.`,
+    `Instruções da empresa: ${systemPrompt}`,
+    ctx.introduced
+      ? 'VOCÊ JÁ SE APRESENTOU NESTA CONVERSA. NÃO repita saudações nem se apresente de novo.'
+      : 'Apresente-se brevemente em 1 frase.',
+    `Serviços:\n${servicesContext}`,
+    unitsContext ? `Unidades:\n${unitsContext}` : '',
+    insurancesContext ? `Convênios:\n${insurancesContext}` : '',
+    `Base RAG:\n${ragContext}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 
-      const replyText = response.text?.trim();
-      if (replyText) {
-        return finalize({
-          text: replyText,
-          triggeredHandoff: false,
-          includedPixOffer: wantsPix && generatePixLink,
-          matchedSource: matchedDoc?.title,
-          provider: 'gemini',
-        });
-      }
-    } catch (err) {
-      console.warn('[AIService] Gemini call failed, using Humanized Conversational Engine:', err);
-    }
+  const llmRes = await generateWithConfiguredLLM({
+    tenantId: params.tenantId,
+    systemPrompt: llmSystemPrompt,
+    userPrompt: `${historyText ? `Histórico:\n${historyText}\n\n` : ''}Nova mensagem do cliente: "${params.userMessage}"`,
+    provider: dbAgent?.llmProvider,
+    model: dbAgent?.llmModel,
+    fallbackProvider: dbAgent?.llmFallbackProvider,
+    fallbackModel: dbAgent?.llmFallbackModel,
+    geminiApiKey: dbAgent?.encryptedApiKey,
+    openRouterApiKey: dbAgent?.encryptedOpenRouterKey,
+  });
+
+  if (llmRes?.text) {
+    return finalize({
+      text: llmRes.text,
+      triggeredHandoff: false,
+      includedPixOffer: wantsPix && generatePixLink,
+      matchedSource: matchedDoc?.title,
+      provider: 'gemini',
+    });
   }
 
   // 4. HUMANIZED CONVERSATIONAL ENGINE (Zero tokens, zero robotic repetition, 100% tenant-isolated)
@@ -448,10 +776,24 @@ export async function generateAgentReply(params: {
     });
   }
 
-  // 4b. Audio message mention
+  // 4b. Audio message received WITHOUT transcription available vs. client asking if they can send audio
+  if (norm.includes('audio de voz enviado pelo cliente')) {
+    ctx.awaiting = 'confirm_handoff';
+    return finalize({
+      text:
+        'Recebi o seu áudio! No momento a transcrição automática de áudio não está ativa neste canal, então não consegui ouvir o conteúdo. ' +
+        'Você pode me escrever em poucas palavras o que precisa? Se preferir, posso chamar um atendente humano para ouvir seu áudio agora:\n\n' +
+        '1. Sim, falar com atendente\n' +
+        '2. Ver serviços disponíveis',
+      triggeredHandoff: false,
+      includedPixOffer: false,
+      provider: 'humanized-conversational-engine',
+    });
+  }
+
   if (mentionsAudio && transcribeAudio) {
     return finalize({
-      text: 'Pode mandar seu áudio sem problema! Eu ouço e já te respondo por aqui.',
+      text: 'Pode mandar seu áudio sim! Assim que chegar, eu transcrevo e já te respondo por aqui.',
       triggeredHandoff: false,
       includedPixOffer: false,
       provider: 'humanized-conversational-engine',
@@ -516,6 +858,7 @@ export async function generateAgentReply(params: {
     // Client answered exam/evaluation status
     if (extractedNow.includes('hasExam:true')) {
       ctx.stage = 'recommendation';
+      ctx.awaiting = 'confirm_check_availability';
       const nextStep =
         ctx.topic
           ? `Ótimo! Com essa avaliação recente fica muito mais fácil orientar a melhor opção para ${ctx.topic}. Quer que eu veja os horários disponíveis na nossa agenda para conversar com o especialista?`
@@ -530,6 +873,7 @@ export async function generateAgentReply(params: {
 
     if (extractedNow.includes('hasExam:false')) {
       ctx.stage = 'recommendation';
+      ctx.awaiting = 'confirm_check_availability';
       const evalSvc = services.find((s) =>
         normalizeText(s.name).includes('avaliac') || normalizeText(s.name).includes('consulta')
       );
@@ -550,7 +894,12 @@ export async function generateAgentReply(params: {
     ctx.stage = 'closing';
     const parts: string[] = [];
 
-    if (matchedService && matchedService.price > 0) {
+    if (matchedService && matchedService.requiresInPersonQuote) {
+      const unitList = units.map((u) => `${u.name} (${u.address})`).join(' e ');
+      parts.push(
+        `Para *${matchedService.name}*, o orçamento é definido presencialmente após avaliação clínica. Atendemos em ${unitList || tenantName} (Seg–Sex 08h às 18h, Sáb 08h às 13h).`
+      );
+    } else if (matchedService && matchedService.price > 0) {
       parts.push(
         `O valor de ${matchedService.name} é ${formatBRL(matchedService.price)} (${matchedService.durationMinutes} min).`
       );
@@ -576,6 +925,7 @@ export async function generateAgentReply(params: {
     } else if (wantsPix && !generatePixLink) {
       parts.push('Posso chamar um consultor para enviar a cobrança oficial para você agora.');
     } else {
+      ctx.awaiting = 'confirm_check_availability';
       parts.push('Quer que eu veja os horários disponíveis ou prefere tirar mais alguma dúvida?');
     }
 
@@ -607,6 +957,10 @@ export async function generateAgentReply(params: {
     }
 
     if (matchedProfessional && !infoParts.some((p) => p.includes(matchedProfessional.name))) {
+      ctx.pendingProfessionalId = matchedProfessional.id;
+      if (matchedProfessional.unitId) {
+        ctx.pendingUnitId = matchedProfessional.unitId;
+      }
       infoParts.push(
         `Essa área é acompanhada por ${matchedProfessional.name} (${matchedProfessional.specialty}).`
       );
@@ -619,7 +973,16 @@ export async function generateAgentReply(params: {
     }
 
     // Ask ONE natural, non-repeated discovery question
-    if (
+    if (matchedService && (/\b(eu gostaria|quero fazer|quero realizar|voces fazem|fazem esse)\b/.test(norm))) {
+      ctx.forWhom = ctx.forWhom ?? 'self';
+      ctx.pendingServiceId = matchedService.id;
+      ctx.pendingServiceName = matchedService.name;
+      ctx.awaiting = 'confirm_check_availability';
+      if (!ctx.askedQuestions.includes('offer_schedule')) {
+        ctx.askedQuestions.push('offer_schedule');
+      }
+      infoParts.push('Quer que eu veja os horários livres na nossa agenda para você?');
+    } else if (
       (segmentProfile === 'clinic' || segmentProfile === 'optics') &&
       ctx.forWhom === null &&
       !ctx.askedQuestions.includes('for_whom')
@@ -635,9 +998,11 @@ export async function generateAgentReply(params: {
       infoParts.push('Já chegou a fazer alguma avaliação recente ou seria a primeira consulta?');
     } else if (!ctx.askedQuestions.includes('offer_schedule')) {
       ctx.askedQuestions.push('offer_schedule');
+      ctx.awaiting = 'confirm_check_availability';
       infoParts.push('Quer que eu veja os horários livres na nossa agenda para conversarmos melhor?');
     } else {
-      infoParts.push('Como prefere seguir a partir daqui?');
+      ctx.awaiting = 'confirm_check_availability';
+      infoParts.push('Quer que eu consulte os horários livres na nossa agenda?');
     }
 
     return finalize({
@@ -649,29 +1014,31 @@ export async function generateAgentReply(params: {
     });
   }
 
-  // 4h. General contextual continuation (NEVER echoes userMessage, NEVER leaks systemPrompt)
+  // 4h. Unknown / Unregistered Service or Question -> NEVER invent, register in AI Enrichment Queue!
+  const fallbackReply =
+    `Não tenho essa informação confirmada aqui no momento. Posso encaminhar você para um de nossos atendentes para ajudar com isso.\n\n` +
+    `1. Sim, falar com atendente\n` +
+    `2. Ver serviços disponíveis`;
+
+  await prisma.aIUnansweredQuestion
+    .create({
+      data: {
+        tenantId: params.tenantId,
+        conversationId: params.conversationId ?? null,
+        contactName: params.contactName || 'Cliente',
+        question: params.userMessage.trim(),
+        aiResponse: fallbackReply,
+        reason: 'Serviço ou informação não localizada na base de conhecimento e catálogo da empresa.',
+        status: 'PENDING',
+      },
+    })
+    .catch(() => {});
+
   ctx.stage = 'discovery';
-  const catalogNames = services.slice(0, 3).map((s) => s.name).join(', ');
-  const introPrefix = !ctx.introduced ? `Oi! Sou a ${shortAgentName}, da ${tenantName}. ` : '';
-
-  if (catalogNames && !ctx.askedQuestions.includes('show_catalog')) {
-    ctx.askedQuestions.push('show_catalog');
-    return finalize({
-      text: `${introPrefix}Posso te ajudar com informações ou agendamento de ${catalogNames}. O que faz mais sentido para você agora?`,
-      triggeredHandoff: false,
-      includedPixOffer: false,
-      provider: 'humanized-conversational-engine',
-    });
-  }
-
-  const naturalFollowups = [
-    'Me conta um pouco mais do que você procura para eu te passar a melhor opção.',
-    'Claro! Pode me dizer qual serviço ou dúvida você gostaria de ver primeiro?',
-    'Se preferir, posso verificar horários livres na nossa agenda ou te passar mais detalhes sobre nossos serviços.',
-  ];
+  ctx.awaiting = 'confirm_handoff';
 
   return finalize({
-    text: `${introPrefix}${pickVaried(naturalFollowups, ctx)}`,
+    text: fallbackReply,
     triggeredHandoff: false,
     includedPixOffer: false,
     provider: 'humanized-conversational-engine',

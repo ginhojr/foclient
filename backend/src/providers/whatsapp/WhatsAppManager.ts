@@ -29,6 +29,10 @@ class WhatsAppManagerSingleton {
 
     return this.baileys;
   }
+
+  public async restorePersistedSessions(): Promise<void> {
+    await this.baileys.restorePersistedSessions();
+  }
 }
 
 export const whatsAppManager = new WhatsAppManagerSingleton();

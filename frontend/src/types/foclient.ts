@@ -2,6 +2,7 @@ export type ScreenId =
   | 'dashboard'
   | 'inbox'
   | 'schedule'
+  | 'optics'
   | 'kanban'
   | 'contacts'
   | 'ai-studio'
@@ -222,6 +223,7 @@ export interface Conversation {
   unreadCount: number;
   channel: 'WhatsApp Oficial';
   lastMessageAt: string;
+  lastMessageAtIso?: string;
   aiActive: boolean;
   aiSummary: string;
   messages: ChatMessage[];
@@ -349,4 +351,21 @@ export interface AppNotification {
   time: string;
   read: boolean;
   screen: ScreenId;
+  conversationId?: string;
+  contactId?: string;
+  kind?: 'message' | 'handoff' | 'system';
+}
+
+export interface AIUnansweredQuestionRecord {
+  id: string;
+  tenantId: string;
+  conversationId: string | null;
+  contactName: string;
+  question: string;
+  aiResponse: string;
+  reason: string;
+  status: 'PENDING' | 'APPROVED' | 'IGNORED';
+  adminAnswer: string | null;
+  resolvedAt: string | null;
+  createdAt: string;
 }

@@ -66,6 +66,7 @@ interface FoclientContextValue {
   toggleTheme: () => void;
   setGlobalSearchOpen: (open: boolean) => void;
   markAllNotificationsRead: () => void;
+  openNotification: (notification: AppNotification) => void;
   dismissToast: () => void;
 
   // WhatsApp Real Engine
@@ -127,6 +128,16 @@ const FoclientContext = createContext<FoclientContextValue | null>(null);
 function nowHHMM(): string {
   const d = new Date();
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function sortConversationsByRecent<T extends { lastMessageAtIso?: string; lastMessageAt?: string }>(
+  convs: T[]
+): T[] {
+  return [...convs].sort((a, b) => {
+    const ta = a.lastMessageAtIso ? new Date(a.lastMessageAtIso).getTime() : 0;
+    const tb = b.lastMessageAtIso ? new Date(b.lastMessageAtIso).getTime() : 0;
+    return tb - ta;
+  });
 }
 
 export function FoclientProvider({ children }: { children: React.ReactNode }) {
@@ -257,11 +268,12 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
           let nextConversations = t.conversations;
           if (payload.conversation) {
             const existsConv = t.conversations.some((c) => c.id === payload.conversation.id);
-            nextConversations = existsConv
+            const updatedList = existsConv
               ? t.conversations.map((c) =>
                   c.id === payload.conversation.id ? payload.conversation : c
                 )
               : [payload.conversation, ...t.conversations];
+            nextConversations = sortConversationsByRecent(updatedList);
           }
 
           return {
@@ -275,15 +287,18 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
       if (payload.message?.sender === 'client') {
         setNotifications((prev) => [
           {
-            id: `notif-${Date.now()}`,
+            id: `notif-${payload.message.id || Date.now()}`,
             tenantId: activeTenantId,
             title: `Nova mensagem de ${payload.message.senderName}`,
             description: payload.message.content,
             time: 'Agora',
             read: false,
             screen: 'inbox',
+            conversationId: payload.conversationId || payload.conversation?.id,
+            contactId: payload.contact?.id || payload.conversation?.contactId,
+            kind: 'message',
           },
-          ...prev,
+          ...prev.filter((n) => n.id !== `notif-${payload.message.id}`),
         ]);
       }
     };
@@ -297,8 +312,12 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
               ? t
               : {
                   ...t,
-                  conversations: t.conversations.map((c) =>
-                    c.id === payload.conversation.id ? payload.conversation : c
+                  conversations: sortConversationsByRecent(
+                    t.conversations.some((c) => c.id === payload.conversation.id)
+                      ? t.conversations.map((c) =>
+                          c.id === payload.conversation.id ? payload.conversation : c
+                        )
+                      : [payload.conversation, ...t.conversations]
                   ),
                 }
           )
@@ -307,17 +326,20 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
       if (payload.contactName) {
         setNotifications((prev) => [
           {
-            id: `handoff-${Date.now()}`,
+            id: `handoff-${payload.conversationId || Date.now()}-${Date.now()}`,
             tenantId: activeTenantId,
-            title: `Transbordo IA → Humano (${payload.contactName})`,
+            title: `Atendimento Humano — ${payload.contactName}`,
             description: payload.reason || 'Cliente solicitou atendimento humano.',
             time: 'Agora',
             read: false,
             screen: 'inbox',
+            conversationId: payload.conversationId || payload.conversation?.id,
+            contactId: payload.conversation?.contactId,
+            kind: 'handoff',
           },
           ...prev,
         ]);
-        showToast(`Transbordo de IA: ${payload.contactName} aguarda atendente humano!`);
+        showToast(`Atendimento humano solicitado por ${payload.contactName}!`);
       }
     };
 
@@ -552,8 +574,10 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
       if (res.conversation) {
         updateActiveTenant((tenant) => ({
           ...tenant,
-          conversations: tenant.conversations.map((c) =>
-            c.id === conversationId ? res.conversation : c
+          conversations: sortConversationsByRecent(
+            tenant.conversations.map((c) =>
+              c.id === conversationId ? res.conversation : c
+            )
           ),
         }));
       }
@@ -853,6 +877,60 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
     );
   };
 
+  const openNotification = async (notif: AppNotification) => {
+    // Enforce multi-tenant isolation before navigating
+    if (notif.tenantId && notif.tenantId !== activeTenantId) {
+      showToast('Esta notificação pertence a outra empresa.');
+      return;
+    }
+
+    // Mark notification as read
+    setNotifications((prev) =>
+      prev.map((item) => (item.id === notif.id ? { ...item, read: true } : item))
+    );
+
+    if (notif.conversationId) {
+      const targetConv = activeTenant.conversations.find((c) => c.id === notif.conversationId);
+      if (targetConv) {
+        handleSelectConversation(targetConv.id);
+        setActiveScreen('inbox');
+        // Refresh messages from backend to guarantee full synchronized history
+        api
+          .getMessages(targetConv.id)
+          .then((res) => {
+            if (Array.isArray(res.messages)) {
+              updateActiveTenant((tenant) => ({
+                ...tenant,
+                conversations: tenant.conversations.map((c) =>
+                  c.id === targetConv.id ? { ...c, messages: res.messages, unreadCount: 0 } : c
+                ),
+              }));
+            }
+          })
+          .catch(() => {});
+        return;
+      }
+
+      // If conversation was created while user was on another screen, reload workspace first
+      try {
+        await loadWorkspaceFromBackend(activeTenantId);
+        setSelectedConversationId(notif.conversationId);
+        setActiveScreen('inbox');
+        return;
+      } catch {
+        showToast('Conversa não está mais disponível nesta empresa.');
+        return;
+      }
+    }
+
+    if (notif.contactId) {
+      await openContactInChat(notif.contactId);
+      return;
+    }
+
+    setActiveScreen(notif.screen);
+  };
+
   const tenantNotifications = useMemo(
     () => notifications.filter((n) => n.tenantId === activeTenantId),
     [notifications, activeTenantId]
@@ -884,6 +962,7 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
         toggleTheme: () => setTheme((prev) => (prev === 'light' ? 'dark' : 'light')),
         setGlobalSearchOpen,
         markAllNotificationsRead,
+        openNotification,
         dismissToast: () => setToastMessage(null),
         refreshWhatsAppStatus,
         connectWhatsAppSession,

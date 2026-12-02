@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { useFoclient } from '../../context/FoclientContext';
 import { api } from '../../services/api';
+import { WaitlistPanel } from './WaitlistPanel';
 import { getSocket } from '../../services/socket';
 import {
   AppointmentAuditRecord,
@@ -48,7 +49,7 @@ import {
 import { formatBRL } from '../../utils/foclientLogic';
 
 type CalendarView = 'day' | 'week' | 'month' | 'list';
-type MainTab = 'calendar' | 'settings' | 'audit';
+type MainTab = 'calendar' | 'waitlist' | 'settings' | 'audit';
 
 const STATUS_META: Record<
   AppointmentStatus,
@@ -200,6 +201,13 @@ export function ScheduleScreen() {
   const [newBlockDate, setNewBlockDate] = useState(() => toDateStr(new Date()));
   const [newBlockStart, setNewBlockStart] = useState('08:00');
   const [newBlockEnd, setNewBlockEnd] = useState('18:00');
+  const [blockPreview, setBlockPreview] = useState<{
+    title: string;
+    startAt: string;
+    endAt: string;
+    affected: AppointmentRecord[];
+    createdBlockId?: string;
+  } | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
 
   const notify = useCallback((type: 'ok' | 'err', text: string) => {
@@ -569,6 +577,17 @@ export function ScheduleScreen() {
             >
               Calendário
             </button>
+            <button
+              type="button"
+              onClick={() => setMainTab('waitlist')}
+              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                mainTab === 'waitlist'
+                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              Fila de Encaixes
+            </button>
             {canManageConfig && (
               <button
                 type="button"
@@ -607,6 +626,13 @@ export function ScheduleScreen() {
           </button>
         </div>
       </div>
+
+      {/* ================================================================= */}
+      {/* TAB 1b: WAITLIST & SLOT RECOVERY                                  */}
+      {/* ================================================================= */}
+      {mainTab === 'waitlist' && (
+        <WaitlistPanel services={services.map((s) => ({ id: s.id, name: s.name }))} />
+      )}
 
       {/* ================================================================= */}
       {/* TAB 1: CALENDAR VIEWS (Day / Week / Month / Upcoming List)        */}
@@ -1586,12 +1612,25 @@ export function ScheduleScreen() {
                 onSubmit={async (e) => {
                   e.preventDefault();
                   if (!newBlockTitle.trim()) return;
+                  const startAt = buildIsoBrazil(newBlockDate, newBlockStart);
+                  const endAt = buildIsoBrazil(newBlockDate, newBlockEnd);
+                  const preview = await api.previewScheduleBlock({ startAt, endAt });
+                  if ((preview.affectedCount ?? 0) > 0) {
+                    setBlockPreview({
+                      title: newBlockTitle.trim(),
+                      startAt,
+                      endAt,
+                      affected: preview.affectedAppointments || [],
+                    });
+                    return;
+                  }
                   await api.createScheduleBlock({
                     title: newBlockTitle.trim(),
-                    startAt: buildIsoBrazil(newBlockDate, newBlockStart),
-                    endAt: buildIsoBrazil(newBlockDate, newBlockEnd),
+                    startAt,
+                    endAt,
                   });
                   setNewBlockTitle('');
+                  notify('ok', 'Bloqueio criado sem compromissos afetados.');
                   loadBootstrap();
                 }}
                 className="space-y-2"
@@ -1634,6 +1673,79 @@ export function ScheduleScreen() {
                   </button>
                 </div>
               </form>
+
+              {blockPreview && (
+                <div className="p-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 space-y-2 text-xs">
+                  <p className="font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    Atenção: {blockPreview.affected.length} agendamento(s) serão afetados por “{blockPreview.title}”
+                  </p>
+                  <ul className="space-y-1 text-[11px] text-amber-900/90 dark:text-amber-200/90 max-h-28 overflow-y-auto">
+                    {blockPreview.affected.map((a) => (
+                      <li key={a.id}>
+                        • <strong>{a.clientName}</strong> ({a.startTime} — {a.serviceName})
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {!blockPreview.createdBlockId ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await api.createScheduleBlock({
+                              title: blockPreview.title,
+                              startAt: blockPreview.startAt,
+                              endAt: blockPreview.endAt,
+                            });
+                            setBlockPreview({ ...blockPreview, createdBlockId: res.block.id });
+                            setNewBlockTitle('');
+                            loadBootstrap();
+                            notify('ok', 'Bloqueio confirmado! Você pode notificar os clientes afetados abaixo.');
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold"
+                        >
+                          Confirmar Bloqueio
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setBlockPreview(null)}
+                          className="px-3 py-1.5 rounded-lg border border-amber-300 font-semibold"
+                        >
+                          Cancelar
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await api.notifyBlockAffected(
+                              blockPreview.createdBlockId!,
+                              blockPreview.affected.map((a) => a.id)
+                            );
+                            notify(
+                              'ok',
+                              `${res.notifiedCount} cliente(s) notificados com opções de reagendamento!`
+                            );
+                            setBlockPreview(null);
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+                        >
+                          Enviar Aviso & Opções via WhatsApp ({blockPreview.affected.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setBlockPreview(null)}
+                          className="px-3 py-1.5 rounded-lg border border-slate-300 font-semibold"
+                        >
+                          Fechar
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
             </section>
           </div>
         </div>

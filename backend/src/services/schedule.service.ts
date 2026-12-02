@@ -14,6 +14,7 @@ import { recordAuditLog } from '../lib/audit';
 import { prisma } from '../lib/prisma';
 import { emitToTenant } from '../lib/socket';
 import { formatPhoneDisplay, normalizePhoneDigits } from './serializer.service';
+import { whatsAppManager } from '../providers/whatsapp/WhatsAppManager';
 import {
   scheduleAppointmentReminders,
   triggerImmediateAppointmentNotification,
@@ -146,9 +147,15 @@ export function buildBrazilDateTime(dateStr: string, hhmm: string): Date {
 function getEffectiveDayHours(
   config: ScheduleConfig,
   professional: Professional | null,
-  dayOfWeek: number
+  dayOfWeek: number,
+  service?: ScheduleService | null
 ): DayHoursConfig {
   const key = String(dayOfWeek);
+  // Service-specific availability rules override store hours (e.g. Eye Exam only Tue & Sat 11h-12h / 14h-17h)
+  const svcHours = service?.availabilityRules as BusinessHoursMap | null | undefined;
+  if (svcHours && Object.keys(svcHours).length > 0) {
+    return svcHours[key] ?? { enabled: false, open: '09:00', close: '17:00' };
+  }
   const profHours = professional?.workingHours as BusinessHoursMap | null | undefined;
   if (profHours && profHours[key]) {
     return profHours[key];
@@ -463,7 +470,7 @@ export async function getAvailableSlots(params: {
   const dayEnd = buildBrazilDateTime(params.date, '23:59');
   const { dayOfWeek } = getBrazilDateParts(dayStart);
 
-  const dayHours = getEffectiveDayHours(config, professional, dayOfWeek);
+  const dayHours = getEffectiveDayHours(config, professional, dayOfWeek, service);
   if (!dayHours.enabled) {
     return {
       date: params.date,
@@ -618,6 +625,7 @@ async function validateSlotInsideTx(
     endAt: Date;
     durationMinutes: number;
     bufferMinutes: number;
+    service?: ScheduleService | null;
     professional: Professional | null;
     unitId: string | null;
     excludeAppointmentId?: string;
@@ -653,7 +661,7 @@ async function validateSlotInsideTx(
     }
   }
 
-  const dayHours = getEffectiveDayHours(config, professional, startParts.dayOfWeek);
+  const dayHours = getEffectiveDayHours(config, professional, startParts.dayOfWeek, params.service);
   if (!dayHours.enabled) {
     const alts = await findAlternativeSlots({
       tenantId,
@@ -946,6 +954,7 @@ export async function createAppointment(params: {
       endAt,
       durationMinutes,
       bufferMinutes,
+      service,
       professional,
       unitId: resolvedUnitId,
       ignoreMinAdvance: params.ignoreMinAdvance ?? params.actor.type !== 'AI',
@@ -1124,6 +1133,7 @@ export async function updateAppointment(params: {
         endAt: nextEndAt,
         durationMinutes: nextDuration,
         bufferMinutes,
+        service,
         professional,
         unitId: unit?.id ?? professional?.unitId ?? null,
         excludeAppointmentId: existing.id,
@@ -1297,6 +1307,18 @@ export async function cancelAppointment(params: {
       appointment: updated,
       config,
     }),
+    import('./waitlist.service').then(({ offerCancelledSlotToWaitlist }) =>
+      offerCancelledSlotToWaitlist({
+        tenantId: params.tenantId,
+        sourceAppointmentId: updated.id,
+        slotStartAt: updated.startAt,
+        slotEndAt: updated.endAt,
+        serviceId: updated.serviceId,
+        serviceName: updated.serviceName,
+        professionalId: updated.professionalId,
+        unitId: updated.unitId,
+      })
+    ),
   ]);
 
   const dto = serializeAppointment(updated);
@@ -1379,4 +1401,131 @@ export async function softDeleteAppointment(params: {
   });
 
   return { ok: true, id: existing.id };
+}
+
+// ============================================================================
+// BLOCK IMPACT PREVIEW & AFFECTED CLIENTS RESCHEDULE NOTIFICATION
+// ============================================================================
+
+export async function previewBlockImpact(params: {
+  tenantId: string;
+  startAt: Date;
+  endAt: Date;
+  professionalId?: string | null;
+  unitId?: string | null;
+}) {
+  const affected = await prisma.appointment.findMany({
+    where: {
+      tenantId: params.tenantId,
+      deletedAt: null,
+      status: { notIn: ['CANCELLED', 'NO_SHOW', 'COMPLETED'] },
+      startAt: { lt: params.endAt },
+      endAt: { gt: params.startAt },
+      ...(params.professionalId ? { professionalId: params.professionalId } : {}),
+      ...(params.unitId ? { unitId: params.unitId } : {}),
+    },
+    include: APPOINTMENT_INCLUDE,
+    orderBy: { startAt: 'asc' },
+  });
+
+  return {
+    affectedCount: affected.length,
+    affectedAppointments: affected.map(serializeAppointment),
+  };
+}
+
+export async function notifyAffectedAppointmentsByBlock(params: {
+  tenantId: string;
+  blockId: string;
+  appointmentIds: string[];
+  customMessage?: string;
+}) {
+  const [tenant, block] = await Promise.all([
+    prisma.tenant.findUnique({ where: { id: params.tenantId } }),
+    prisma.scheduleBlock.findFirst({
+      where: { id: params.blockId, tenantId: params.tenantId },
+    }),
+  ]);
+
+  if (!block) {
+    throw new ScheduleValidationError('Bloqueio não encontrado nesta empresa.');
+  }
+
+  const appointments = await prisma.appointment.findMany({
+    where: {
+      tenantId: params.tenantId,
+      id: { in: params.appointmentIds },
+      deletedAt: null,
+    },
+    include: APPOINTMENT_INCLUDE,
+  });
+
+  const provider = await whatsAppManager.getProviderForTenant(params.tenantId);
+  const results: { appointmentId: string; clientName: string; status: string }[] = [];
+
+  for (const appt of appointments) {
+    if (!appt.clientPhone) continue;
+    if (appt.contact && (appt.contact.lgpdStatus !== 'ativo' || !appt.contact.lgpdConsent)) {
+      results.push({ appointmentId: appt.id, clientName: appt.clientName, status: 'SKIPPED_NO_CONSENT' });
+      continue;
+    }
+
+    const alts = await findAlternativeSlots({
+      tenantId: params.tenantId,
+      aroundDate: new Date(block.endAt.getTime() + 60 * 60 * 1000),
+      serviceId: appt.serviceId,
+      professionalId: appt.professionalId,
+      unitId: appt.unitId,
+      limit: 3,
+    });
+
+    const altsLines =
+      alts.length > 0
+        ? `\n\nHorários alternativos disponíveis:\n${alts
+            .map((a, idx) => {
+              const p = getBrazilDateParts(new Date(a.startAt));
+              const brDate = `${String(p.day).padStart(2, '0')}/${String(p.month).padStart(2, '0')}`;
+              return `${idx + 1}. ${brDate} às ${a.label}`;
+            })
+            .join('\n')}\n\nResponda com o número ou horário que preferir para reagendarmos!`
+        : '\n\nResponda por aqui qual nova data e horário ficam melhores para você!';
+
+    const msgText =
+      params.customMessage?.trim() ||
+      `Olá, ${appt.clientName}! Houve uma alteração na agenda da ${tenant?.name ?? 'empresa'} (${block.title}) que impactou seu atendimento de *${appt.serviceName}*.${altsLines}`;
+
+    let status: 'SENT' | 'FAILED' = 'FAILED';
+    let errMsg: string | null = null;
+    try {
+      const sent = await provider.sendText(params.tenantId, appt.clientPhone, msgText);
+      const delivered = !sent.deliveredVia.includes('desconectado');
+      status = delivered ? 'SENT' : 'FAILED';
+      errMsg = delivered ? null : 'WhatsApp desconectado no momento do disparo.';
+    } catch (e: any) {
+      status = 'FAILED';
+      errMsg = e?.message || 'Erro no envio WhatsApp';
+    }
+
+    const dedupeKey = `${appt.id}:BLOCK_RESCHEDULE:${block.id}`;
+    await prisma.appointmentNotification.upsert({
+      where: { dedupeKey },
+      update: { status, sentAt: status === 'SENT' ? new Date() : null, errorMessage: errMsg },
+      create: {
+        tenantId: params.tenantId,
+        appointmentId: appt.id,
+        type: 'UPDATE',
+        scheduledFor: new Date(),
+        sentAt: status === 'SENT' ? new Date() : null,
+        status,
+        recipientPhone: appt.clientPhone,
+        messagePreview: msgText,
+        errorMessage: errMsg,
+        dedupeKey,
+      },
+    });
+
+    results.push({ appointmentId: appt.id, clientName: appt.clientName, status });
+  }
+
+  return { notifiedCount: results.length, results };
 }

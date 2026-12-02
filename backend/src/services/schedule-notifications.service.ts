@@ -87,7 +87,10 @@ function buildNotificationText(params: {
         `📌 Serviço: *${appointment.serviceName}*\n` +
         `📅 Data: *${dateStr}* às *${timeStr}*` +
         `${profLine}${unitLine}\n\n` +
-        `Aguardamos você!`
+        `Por favor, confirme respondendo com o número da opção:\n` +
+        `1. Confirmar presença\n` +
+        `2. Não poderei comparecer\n` +
+        `3. Solicitar reagendamento`
       );
     }
     case 'UPDATE':

@@ -284,6 +284,16 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ rating, note }),
     }),
+  getAIEnrichment: () => apiRequest('/ai-agents/enrichment'),
+  approveAIEnrichment: (id: string, answer: string, title?: string) =>
+    apiRequest(`/ai-agents/enrichment/${id}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ answer, title }),
+    }),
+  ignoreAIEnrichment: (id: string) =>
+    apiRequest(`/ai-agents/enrichment/${id}/ignore`, {
+      method: 'PATCH',
+    }),
 
   // Billing & Pix
   getSubscription: () => apiRequest('/billing/subscription'),
@@ -398,6 +408,21 @@ export const api = {
     apiRequest('/schedule/services', { method: 'POST', body: JSON.stringify(payload) }),
   deleteScheduleService: (id: string) =>
     apiRequest(`/schedule/services/${id}`, { method: 'DELETE' }),
+  previewScheduleBlock: (payload: {
+    startAt: string;
+    endAt: string;
+    professionalId?: string | null;
+    unitId?: string | null;
+  }) =>
+    apiRequest('/schedule/blocks/preview', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  notifyBlockAffected: (blockId: string, appointmentIds: string[], customMessage?: string) =>
+    apiRequest(`/schedule/blocks/${blockId}/notify-affected`, {
+      method: 'POST',
+      body: JSON.stringify({ appointmentIds, customMessage }),
+    }),
   createScheduleBlock: (payload: {
     title: string;
     reason?: string;
@@ -410,4 +435,69 @@ export const api = {
     apiRequest('/schedule/blocks', { method: 'POST', body: JSON.stringify(payload) }),
   deleteScheduleBlock: (id: string) =>
     apiRequest(`/schedule/blocks/${id}`, { method: 'DELETE' }),
+
+  // Waitlist & Slot Recovery (Fila de Encaixes)
+  getWaitlist: (status?: string) =>
+    apiRequest(`/schedule/waitlist${status ? `?status=${status}` : ''}`),
+  addToWaitlist: (payload: Record<string, unknown>) =>
+    apiRequest('/schedule/waitlist', { method: 'POST', body: JSON.stringify(payload) }),
+  cancelWaitlistEntry: (id: string) =>
+    apiRequest(`/schedule/waitlist/${id}`, { method: 'DELETE' }),
+
+  // Health / Dental Insurances (Convênios)
+  getInsurances: () => apiRequest('/ai-agents/insurances'),
+  createInsurance: (payload: Record<string, unknown>) =>
+    apiRequest('/ai-agents/insurances', { method: 'POST', body: JSON.stringify(payload) }),
+  updateInsurance: (id: string, payload: Record<string, unknown>) =>
+    apiRequest(`/ai-agents/insurances/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteInsurance: (id: string) =>
+    apiRequest(`/ai-agents/insurances/${id}`, { method: 'DELETE' }),
+
+  // Multi-Provider LLM (Gemini + OpenRouter) & Central Modular Skill
+  getLLMModels: (params?: { provider?: string; freeOnly?: boolean; search?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.provider) qs.set('provider', params.provider);
+    if (params?.freeOnly) qs.set('freeOnly', 'true');
+    if (params?.search) qs.set('search', params.search);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiRequest(`/ai-agents/llm/models${suffix}`);
+  },
+  updateLLMConfig: (payload: Record<string, unknown>) =>
+    apiRequest('/ai-agents/llm/config', { method: 'PUT', body: JSON.stringify(payload) }),
+  getLLMUsage: () => apiRequest('/ai-agents/llm/usage'),
+  getSkillModules: () => apiRequest('/ai-agents/skills'),
+  updateSkillModule: (name: string, content: string) =>
+    apiRequest(`/ai-agents/skills/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ content }),
+    }),
+
+  // Optics Module (Fornecedores, Esteira 13 Etapas, Central de Aprovação Humana)
+  getOpticsOverview: () => apiRequest('/optics/overview'),
+  createSupplier: (payload: Record<string, unknown>) =>
+    apiRequest('/optics/suppliers', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteSupplier: (id: string) =>
+    apiRequest(`/optics/suppliers/${id}`, { method: 'DELETE' }),
+  createOpticalOrder: (payload: Record<string, unknown>) =>
+    apiRequest('/optics/orders', { method: 'POST', body: JSON.stringify(payload) }),
+  updateOpticalOrderStage: (
+    id: string,
+    payload: { stage: string; note?: string; notifyClient?: boolean }
+  ) =>
+    apiRequest(`/optics/orders/${id}/stage`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  createSupplierApproval: (payload: Record<string, unknown>) =>
+    apiRequest('/optics/approvals', { method: 'POST', body: JSON.stringify(payload) }),
+  approveSupplierOrder: (id: string, editedMessage?: string) =>
+    apiRequest(`/optics/approvals/${id}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ editedMessage }),
+    }),
+  rejectSupplierOrder: (id: string, reason?: string) =>
+    apiRequest(`/optics/approvals/${id}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
 };

@@ -285,6 +285,15 @@ export async function conversationsRoutes(app: FastifyInstance): Promise<void> {
         ? `Conversa devolvida para o agente ${agentName}.`
         : `Atendimento assumido manualmente por ${request.user?.name ?? 'atendente humano'}.`;
 
+      await prisma.conversation.update({
+        where: { id: conv.id },
+        data: {
+          status: nextStatus,
+          assignedUserId: targetAiActive ? null : request.user?.sub,
+          lastMessageAt: new Date(),
+        },
+      });
+
       await prisma.message.create({
         data: {
           tenantId: request.tenantId,
@@ -295,13 +304,8 @@ export async function conversationsRoutes(app: FastifyInstance): Promise<void> {
         },
       });
 
-      const updated = await prisma.conversation.update({
+      const updated = await prisma.conversation.findUniqueOrThrow({
         where: { id: conv.id },
-        data: {
-          status: nextStatus,
-          assignedUserId: targetAiActive ? null : request.user?.sub,
-          lastMessageAt: new Date(),
-        },
         include: {
           messages: {
             include: { pixCharge: true },

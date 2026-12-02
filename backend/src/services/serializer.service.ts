@@ -149,6 +149,7 @@ export function serializeConversation(
     unreadCount: conv.unreadCount,
     channel: 'WhatsApp Oficial' as const,
     lastMessageAt: formatTimeHHMM(conv.lastMessageAt),
+    lastMessageAtIso: conv.lastMessageAt.toISOString(),
     aiActive: conv.status === 'BOT',
     aiSummary:
       conv.aiSummary ??
@@ -199,6 +200,14 @@ export function serializeAIAgent(agent: AIAgent | null, tenantName: string) {
       handoffOnFrustration: agent.handoffOnFrustration,
     },
     knowledgeBase: Array.isArray(agent.knowledgeDocuments) ? agent.knowledgeDocuments : [],
+    businessProfile: (agent.businessProfile ?? {}) as Record<string, unknown>,
+    llmProvider: agent.llmProvider,
+    llmModel: agent.llmModel,
+    llmFallbackProvider: agent.llmFallbackProvider,
+    llmFallbackModel: agent.llmFallbackModel,
+    hasGeminiKey: Boolean(agent.encryptedApiKey),
+    hasOpenRouterKey: Boolean(agent.encryptedOpenRouterKey),
+    skillVersion: agent.skillVersion,
   };
 }
 

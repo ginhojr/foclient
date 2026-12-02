@@ -9,14 +9,41 @@ export type ConversationStage =
   | 'closing'
   | 'handoff';
 
+export type AwaitingState =
+  | 'none'
+  | 'confirm_check_availability'
+  | 'select_service'
+  | 'select_date_or_slot'
+  | 'confirm_booking'
+  | 'confirm_handoff';
+
+export interface PresentedOption {
+  index: number;
+  type: 'slot' | 'service' | 'action';
+  label: string;
+  date?: string;
+  time?: string;
+  serviceId?: string;
+  serviceName?: string;
+  value?: string;
+}
+
 export interface ConversationAIContext {
   introduced: boolean;
   stage: ConversationStage;
+  awaiting: AwaitingState;
   topic: string | null;
   forWhom: 'self' | 'other' | null;
   forWhomLabel: string | null;
   hasExamOrPrescription: boolean | null;
   preferredTimeframe: string | null;
+  pendingServiceId: string | null;
+  pendingServiceName: string | null;
+  pendingProfessionalId: string | null;
+  pendingUnitId: string | null;
+  pendingDate: string | null;
+  pendingTime: string | null;
+  presentedOptions: PresentedOption[];
   askedQuestions: string[];
   lastReplies: string[];
   turnCount: number;
@@ -26,11 +53,19 @@ export interface ConversationAIContext {
 const DEFAULT_CONTEXT: ConversationAIContext = {
   introduced: false,
   stage: 'greeting',
+  awaiting: 'none',
   topic: null,
   forWhom: null,
   forWhomLabel: null,
   hasExamOrPrescription: null,
   preferredTimeframe: null,
+  pendingServiceId: null,
+  pendingServiceName: null,
+  pendingProfessionalId: null,
+  pendingUnitId: null,
+  pendingDate: null,
+  pendingTime: null,
+  presentedOptions: [],
   askedQuestions: [],
   lastReplies: [],
   turnCount: 0,

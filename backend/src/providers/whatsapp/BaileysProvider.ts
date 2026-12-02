@@ -3,6 +3,7 @@ import path from 'path';
 import makeWASocket, {
   Browsers,
   DisconnectReason,
+  downloadMediaMessage,
   fetchLatestWaWebVersion,
   useMultiFileAuthState,
   WASocket,
@@ -14,6 +15,7 @@ import { encryptSecret } from '../../lib/crypto';
 import { prisma } from '../../lib/prisma';
 import { emitToTenant } from '../../lib/socket';
 import { generateAgentReply } from '../../services/ai.service';
+import { transcribeWhatsAppAudio } from '../../services/audio-transcription.service';
 import {
   formatPhoneDisplay,
   normalizePhoneDigits,
@@ -65,6 +67,31 @@ async function resolveLiveWaVersion(): Promise<[number, number, number]> {
 export class BaileysProvider implements IWhatsAppProvider {
   public readonly providerType = 'BAILEYS' as const;
   private sessions = new Map<string, TenantSessionRuntime>();
+  private connectingLocks = new Map<string, Promise<WhatsAppStatusInfo>>();
+
+  /**
+   * Automatically restores all persisted Multi-Device sessions on server startup
+   * so restarting Node.js or the machine never requires re-scanning the QR Code.
+   */
+  public async restorePersistedSessions(): Promise<void> {
+    if (process.env.DISABLE_WA_AUTORECONNECT === 'true') return;
+    const baseDir = path.resolve(process.cwd(), env.WHATSAPP_SESSIONS_DIR);
+    if (!fs.existsSync(baseDir)) return;
+
+    const entries = fs.readdirSync(baseDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const tenantId = entry.name;
+      if (!/^[0-9a-f-]{36}$/i.test(tenantId)) continue;
+      const credsFile = path.join(baseDir, tenantId, 'creds.json');
+      if (!fs.existsSync(credsFile)) continue;
+
+      console.log(`[BaileysProvider] Auto-restoring persisted WhatsApp session for tenant ${tenantId}...`);
+      this.connect(tenantId).catch((err) =>
+        console.warn(`[BaileysProvider] Auto-restore failed for ${tenantId}:`, err?.message || err)
+      );
+    }
+  }
 
   private getSessionDir(tenantId: string): string {
     return path.resolve(process.cwd(), env.WHATSAPP_SESSIONS_DIR, tenantId);
@@ -142,6 +169,19 @@ export class BaileysProvider implements IWhatsAppProvider {
   }
 
   public async connect(tenantId: string): Promise<WhatsAppStatusInfo> {
+    const existingLock = this.connectingLocks.get(tenantId);
+    if (existingLock) {
+      return existingLock;
+    }
+
+    const promise = this.connectInternal(tenantId).finally(() => {
+      this.connectingLocks.delete(tenantId);
+    });
+    this.connectingLocks.set(tenantId, promise);
+    return promise;
+  }
+
+  private async connectInternal(tenantId: string): Promise<WhatsAppStatusInfo> {
     const rt = this.getOrCreateRuntime(tenantId);
 
     if (rt.reconnectTimer) {
@@ -253,39 +293,29 @@ export class BaileysProvider implements IWhatsAppProvider {
 
       if (connection === 'close') {
         const statusCode = (lastDisconnect?.error as any)?.output?.statusCode;
-        const isInvalidCreds =
+        // ONLY wipe persisted credentials when WhatsApp explicitly revoked/logged out the session (401)
+        // or reported a corrupted session (500 badSession). NEVER wipe on 405, 440, 515, 408 or network drops!
+        const isExplicitLogout =
           statusCode === DisconnectReason.loggedOut ||
-          statusCode === DisconnectReason.badSession ||
-          statusCode === 405 ||
-          statusCode === 403;
+          statusCode === DisconnectReason.badSession;
         const isQrExpired = statusCode === DisconnectReason.timedOut && rt.status === 'QR_READY';
 
         rt.sock = null;
         rt.qrCodeDataUrl = null;
 
-        if (isInvalidCreds) {
-          cachedWaVersion = null; // Force fresh WA version lookup next time
-          const shouldRetryFreshQr = rt.hadCredsBeforeConnect && rt.reconnectAttempts < 1;
+        if (statusCode === 405) {
+          cachedWaVersion = null; // Refresh WA Web protocol version while KEEPING creds.json intact!
+        }
+
+        if (isExplicitLogout) {
           rt.phoneNumber = null;
+          rt.status = 'DISCONNECTED';
+          rt.reconnectAttempts = 0;
           try {
             fs.rmSync(sessionDir, { recursive: true, force: true });
           } catch {
             // ignore
           }
-
-          if (shouldRetryFreshQr) {
-            // Stale credentials from an unlinked phone: wipe and immediately generate a fresh QR!
-            rt.reconnectAttempts += 1;
-            rt.reconnectTimer = setTimeout(() => {
-              this.connect(tenantId).catch((err) =>
-                console.error('[BaileysProvider] Fresh QR retry error:', err)
-              );
-            }, 600);
-            return;
-          }
-
-          rt.status = 'DISCONNECTED';
-          rt.reconnectAttempts = 0;
           await this.syncInstanceDb(tenantId, 'DISCONNECTED', null);
           emitToTenant(tenantId, 'whatsapp:status', {
             tenantId,
@@ -295,7 +325,7 @@ export class BaileysProvider implements IWhatsAppProvider {
             provider: 'BAILEYS',
             engineName: 'Baileys Multi-Device WebSocket',
           });
-        } else if (isQrExpired || rt.reconnectAttempts >= 3) {
+        } else if (isQrExpired || rt.reconnectAttempts >= 5) {
           rt.status = 'DISCONNECTED';
           rt.reconnectAttempts = 0;
           await this.syncInstanceDb(tenantId, 'DISCONNECTED', rt.phoneNumber);
@@ -308,13 +338,14 @@ export class BaileysProvider implements IWhatsAppProvider {
             engineName: 'Baileys Multi-Device WebSocket',
           });
         } else if (rt.status !== 'DISCONNECTED') {
-          // Automatic reconnect on transient disconnect (e.g. 515 restartRequired right after QR scan!)
+          // Automatic reconnect preserving persisted creds.json (handles 515 restartRequired, 405 version refresh, network hiccups)
           rt.reconnectAttempts += 1;
+          const delayMs = Math.min(1500 * rt.reconnectAttempts, 6000);
           rt.reconnectTimer = setTimeout(() => {
             this.connect(tenantId).catch((err) =>
               console.error('[BaileysProvider] Reconnect error:', err)
             );
-          }, 1200);
+          }, delayMs);
         }
       }
     });
@@ -343,13 +374,40 @@ export class BaileysProvider implements IWhatsAppProvider {
             continue;
           }
 
-          const textContent =
+          let textContent =
             msg.message.conversation ||
             msg.message.extendedTextMessage?.text ||
             msg.message.imageMessage?.caption ||
             msg.message.videoMessage?.caption ||
             msg.message.documentMessage?.caption ||
-            (msg.message.audioMessage ? '[Áudio de voz enviado pelo cliente]' : '');
+            '';
+
+          if (!textContent.trim() && msg.message.audioMessage) {
+            try {
+              const audioBuffer = (await downloadMediaMessage(
+                msg,
+                'buffer',
+                {},
+                {
+                  logger: pino({ level: 'silent' }) as any,
+                  reuploadRequest: sock.updateMediaMessage,
+                }
+              )) as Buffer;
+
+              const transcript = await transcribeWhatsAppAudio({
+                tenantId,
+                audioBuffer,
+                mimetype: msg.message.audioMessage.mimetype,
+              });
+
+              textContent = transcript
+                ? `[Áudio transcrito]: ${transcript}`
+                : '[Áudio de voz enviado pelo cliente]';
+            } catch (audioErr) {
+              console.warn('[BaileysProvider] Audio download/transcription error:', audioErr);
+              textContent = '[Áudio de voz enviado pelo cliente]';
+            }
+          }
 
           if (!textContent.trim()) continue;
 
@@ -406,6 +464,15 @@ export class BaileysProvider implements IWhatsAppProvider {
     externalId: string;
   }): Promise<void> {
     const { tenantId, remoteJid, normalizedPhone, pushName, content, externalId } = params;
+
+    // 0. Idempotency check: never duplicate messages re-delivered during reconnects
+    if (externalId) {
+      const alreadySaved = await prisma.message.findFirst({
+        where: { tenantId, externalId },
+        select: { id: true },
+      });
+      if (alreadySaved) return;
+    }
 
     // 1. Find or create Contact in Neon
     const last8Digits = normalizedPhone.slice(-8);

@@ -12,8 +12,10 @@ import { contactsRoutes } from './routes/contacts.routes';
 import { conversationsRoutes } from './routes/conversations.routes';
 import { dashboardRoutes } from './routes/dashboard.routes';
 import { dealsRoutes } from './routes/deals.routes';
+import { opticalRoutes } from './routes/optical.routes';
 import { scheduleRoutes } from './routes/schedule.routes';
 import { whatsappRoutes } from './routes/whatsapp.routes';
+import { whatsAppManager } from './providers/whatsapp/WhatsAppManager';
 import { startReminderScheduler } from './services/schedule-notifications.service';
 
 async function bootstrap() {
@@ -89,6 +91,7 @@ async function bootstrap() {
   await app.register(aiAgentsRoutes);
   await app.register(billingRoutes);
   await app.register(scheduleRoutes);
+  await app.register(opticalRoutes);
 
   await app.ready();
 
@@ -102,6 +105,11 @@ async function bootstrap() {
   console.log(`\n🚀 FOCLIENT Backend running at http://localhost:${env.PORT}`);
   console.log(`📚 OpenAPI / Swagger Docs available at http://localhost:${env.PORT}/docs`);
   console.log(`⚡ Socket.io Real-time Server attached & ready\n`);
+
+  // Auto-restore persisted WhatsApp Multi-Device sessions without requiring new QR Code
+  whatsAppManager.restorePersistedSessions().catch((err) =>
+    console.warn('[Bootstrap] WhatsApp auto-restore warning:', err)
+  );
 }
 
 bootstrap().catch((err) => {

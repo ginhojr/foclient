@@ -14,8 +14,9 @@ import {
 } from 'lucide-react';
 import { useFoclient } from '../../context/FoclientContext';
 import { api } from '../../services/api';
-import { AgentTone } from '../../types/foclient';
+import { AIUnansweredQuestionRecord, AgentTone } from '../../types/foclient';
 import { generateSimulatedAgentReply } from '../../utils/foclientLogic';
+import { AIPhase2Panels } from './AIPhase2Panels';
 
 interface SimMessage {
   id: string;
@@ -46,7 +47,26 @@ export function AIAgentStudioScreen() {
   const [simInput, setSimInput] = useState('');
   const [simMessages, setSimMessages] = useState<SimMessage[]>([]);
   const [simSessionKey, setSimSessionKey] = useState(() => `sim-${Date.now()}`);
+  const [enrichmentItems, setEnrichmentItems] = useState<AIUnansweredQuestionRecord[]>([]);
+  const [answerDrafts, setAnswerDrafts] = useState<Record<string, string>>({});
+  const [enrichmentLoading, setEnrichmentLoading] = useState(false);
   const simScrollRef = useRef<HTMLDivElement | null>(null);
+
+  const loadEnrichment = async () => {
+    setEnrichmentLoading(true);
+    try {
+      const res = await api.getAIEnrichment();
+      setEnrichmentItems(res.questions || []);
+    } catch {
+      // ignore
+    } finally {
+      setEnrichmentLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadEnrichment();
+  }, [activeTenant.id]);
 
   useEffect(() => {
     const el = simScrollRef.current;
@@ -161,7 +181,9 @@ export function AIAgentStudioScreen() {
   ];
 
   return (
-    <div className="p-4 lg:p-6 max-w-[1440px] mx-auto">
+    <div className="p-4 lg:p-6 max-w-[1440px] mx-auto space-y-6">
+      <AIPhase2Panels />
+
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* Left Panel: Agent Configuration */}
         <section
@@ -518,6 +540,118 @@ export function AIAgentStudioScreen() {
           </div>
         </section>
       </div>
+
+      {/* AI Enrichment Panel (Unanswered Questions -> Approved RAG Knowledge) */}
+      <section className="mt-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-amber-500" />
+              Enriquecimento da IA — Dúvidas Não Respondidas ({enrichmentItems.filter((q) => q.status === 'PENDING').length} pendentes)
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Sempre que a Clara não encontrar uma informação confirmada, a dúvida aparece aqui. Ao aprovar sua resposta, ela passa a fazer parte da base oficial da empresa.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={loadEnrichment}
+            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+          >
+            {enrichmentLoading ? 'Atualizando...' : 'Atualizar Fila'}
+          </button>
+        </div>
+
+        {enrichmentItems.length === 0 ? (
+          <p className="text-xs text-slate-400 py-4 text-center">
+            Nenhuma dúvida pendente de enriquecimento no momento.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {enrichmentItems.slice(0, 12).map((item) => (
+              <div
+                key={item.id}
+                className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 space-y-2.5 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold text-slate-900 dark:text-white">
+                    “{item.question}”
+                  </div>
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <span className="text-slate-500">
+                      {item.contactName} · {new Date(item.createdAt).toLocaleString('pt-BR')}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full font-semibold ${
+                        item.status === 'APPROVED'
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : item.status === 'IGNORED'
+                            ? 'bg-slate-200 text-slate-600'
+                            : 'bg-amber-100 text-amber-700'
+                      }`}
+                    >
+                      {item.status === 'APPROVED'
+                        ? 'Aprovada'
+                        : item.status === 'IGNORED'
+                          ? 'Ignorada'
+                          : 'Pendente'}
+                    </span>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-500">Motivo: {item.reason}</p>
+
+                {item.status === 'PENDING' ? (
+                  <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                    <input
+                      type="text"
+                      value={answerDrafts[item.id] || ''}
+                      onChange={(e) =>
+                        setAnswerDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))
+                      }
+                      placeholder="Digite a resposta oficial da empresa para ensinar a Clara..."
+                      className="flex-1 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ans = (answerDrafts[item.id] || '').trim();
+                        if (!ans) return;
+                        const res = await api.approveAIEnrichment(item.id, ans);
+                        if (res.addedSource) {
+                          addKnowledgeSource({
+                            type: res.addedSource.type,
+                            title: res.addedSource.title,
+                            sizeOrUrl: res.addedSource.sizeOrUrl,
+                            snippet: res.addedSource.snippet,
+                          });
+                        }
+                        loadEnrichment();
+                      }}
+                      className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold shrink-0"
+                    >
+                      Aprovar & Incorporar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.ignoreAIEnrichment(item.id);
+                        loadEnrichment();
+                      }}
+                      className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+                    >
+                      Ignorar
+                    </button>
+                  </div>
+                ) : item.adminAnswer ? (
+                  <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium">
+                    Resposta incorporada: {item.adminAnswer}
+                  </p>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

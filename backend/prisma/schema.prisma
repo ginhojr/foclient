@@ -161,6 +161,14 @@ model Tenant {
   appointments             Appointment[]
   appointmentAudits        AppointmentAudit[]
   appointmentNotifications AppointmentNotification[]
+  unansweredQuestions      AIUnansweredQuestion[]
+  healthInsurances         HealthInsurance[]
+  waitlistEntries          WaitlistEntry[]
+  waitlistOffers           WaitlistOffer[]
+  suppliers                Supplier[]
+  opticalOrders            OpticalOrder[]
+  supplierApprovals        SupplierOrderApproval[]
+  llmUsageLogs             LLMUsageLog[]
 
   @@map("tenants")
 }
@@ -314,7 +322,14 @@ model AIAgent {
   generatePixLink      Boolean  @default(true) @map("generate_pix_link")
   handoffOnFrustration Boolean  @default(true) @map("handoff_on_frustration")
   knowledgeDocuments   Json     @default("[]") @map("knowledge_documents")
+  businessProfile      Json?    @default("{}") @map("business_profile")
+  llmProvider          String   @default("GEMINI") @map("llm_provider") // GEMINI | OPENROUTER
+  llmModel             String   @default("gemini-2.5-flash") @map("llm_model")
+  llmFallbackProvider  String?  @map("llm_fallback_provider")
+  llmFallbackModel     String?  @map("llm_fallback_model")
   encryptedApiKey      String?  @map("encrypted_api_key") @db.Text
+  encryptedOpenRouterKey String? @map("encrypted_openrouter_key") @db.Text
+  skillVersion         String   @default("2.0.0") @map("skill_version")
   createdAt            DateTime @default(now()) @map("created_at")
   updatedAt            DateTime @updatedAt @map("updated_at")
 
@@ -442,6 +457,7 @@ model Professional {
   phone         String   @default("")
   color         String   @default("#4f46e5")
   workingHours  Json?    @map("working_hours")
+  serviceIds    String[] @default([]) @map("service_ids")
   maxConcurrent Int      @default(1) @map("max_concurrent")
   isActive      Boolean  @default(true) @map("is_active")
   createdAt     DateTime @default(now()) @map("created_at")
@@ -458,17 +474,22 @@ model Professional {
 }
 
 model ScheduleService {
-  id              String   @id @default(uuid()) @db.Uuid
-  tenantId        String   @map("tenant_id") @db.Uuid
-  name            String
-  description     String   @default("")
-  durationMinutes Int      @default(45) @map("duration_minutes")
-  bufferMinutes   Int      @default(10) @map("buffer_minutes")
-  price           Float    @default(0)
-  color           String   @default("#0ea5e9")
-  isActive        Boolean  @default(true) @map("is_active")
-  createdAt       DateTime @default(now()) @map("created_at")
-  updatedAt       DateTime @updatedAt @map("updated_at")
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @map("tenant_id") @db.Uuid
+  name              String
+  category          String   @default("Geral")
+  description       String   @default("")
+  durationMinutes       Int      @default(45) @map("duration_minutes")
+  bufferMinutes         Int      @default(10) @map("buffer_minutes")
+  price                 Float    @default(0)
+  requiresInPersonQuote Boolean  @default(false) @map("requires_in_person_quote")
+  deliveryTime          String   @default("") @map("delivery_time")
+  requirements      String   @default("")
+  availabilityRules Json?    @map("availability_rules")
+  color             String   @default("#0ea5e9")
+  isActive          Boolean  @default(true) @map("is_active")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
 
   tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   appointments Appointment[]
@@ -580,4 +601,199 @@ model AppointmentNotification {
   @@index([tenantId])
   @@index([status, scheduledFor])
   @@map("appointment_notifications")
+}
+
+model AIUnansweredQuestion {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  conversationId String?   @map("conversation_id") @db.Uuid
+  contactName    String    @default("Cliente") @map("contact_name")
+  question       String    @db.Text
+  aiResponse     String    @map("ai_response") @db.Text
+  reason         String    @default("Informação não encontrada na base da empresa")
+  status         String    @default("PENDING") // PENDING | APPROVED | IGNORED
+  adminAnswer    String?   @map("admin_answer") @db.Text
+  resolvedAt     DateTime? @map("resolved_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([tenantId, status])
+  @@map("ai_unanswered_questions")
+}
+
+// ============================================================================
+// FASE 2: CONVÊNIOS, FILA DE ENCAIXES, ÓTICAS (FORNECEDORES + ESTEIRA) & LLM
+// ============================================================================
+
+model HealthInsurance {
+  id                  String   @id @default(uuid()) @db.Uuid
+  tenantId            String   @map("tenant_id") @db.Uuid
+  name                String
+  category            String   @default("ODONTOLOGICO") // MEDICO | ODONTOLOGICO
+  isAccepted          Boolean  @default(true) @map("is_accepted")
+  coveredServices     String[] @default([]) @map("covered_services")
+  uncoveredServices   String[] @default([]) @map("uncovered_services")
+  privateOnlyServices String[] @default([]) @map("private_only_services")
+  restrictions        String   @default("") @db.Text
+  waitingPeriod       String   @default("") @map("waiting_period")
+  acceptedUnits       String[] @default([]) @map("accepted_units")
+  acceptedProfessionals String[] @default([]) @map("accepted_professionals")
+  conditions          String   @default("") @db.Text
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@map("health_insurances")
+}
+
+model WaitlistEntry {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  contactId       String?  @map("contact_id") @db.Uuid
+  clientName      String   @map("client_name")
+  clientPhone     String   @map("client_phone")
+  serviceId       String?  @map("service_id") @db.Uuid
+  serviceName     String   @map("service_name")
+  preferredDate   String?  @map("preferred_date") // YYYY-MM-DD
+  preferredPeriod String   @default("QUALQUER") @map("preferred_period") // MANHA | TARDE | QUALQUER
+  preferredTime   String?  @map("preferred_time") // HH:mm
+  unitId          String?  @map("unit_id") @db.Uuid
+  professionalId  String?  @map("professional_id") @db.Uuid
+  notes           String   @default("")
+  priority        Int      @default(0)
+  status          String   @default("WAITING") // WAITING | OFFERED | BOOKED | CANCELLED | EXPIRED
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  offers WaitlistOffer[]
+
+  @@index([tenantId, status])
+  @@map("waitlist_entries")
+}
+
+model WaitlistOffer {
+  id                  String    @id @default(uuid()) @db.Uuid
+  tenantId            String    @map("tenant_id") @db.Uuid
+  waitlistEntryId     String    @map("waitlist_entry_id") @db.Uuid
+  sourceAppointmentId String?   @map("source_appointment_id") @db.Uuid
+  offeredStartAt      DateTime  @map("offered_start_at")
+  offeredEndAt        DateTime  @map("offered_end_at")
+  professionalId      String?   @map("professional_id") @db.Uuid
+  unitId              String?   @map("unit_id") @db.Uuid
+  status              String    @default("PENDING") // PENDING | ACCEPTED | DECLINED | EXPIRED
+  expiresAt           DateTime  @map("expires_at")
+  respondedAt         DateTime? @map("responded_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+
+  tenant        Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  waitlistEntry WaitlistEntry @relation(fields: [waitlistEntryId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, status])
+  @@map("waitlist_offers")
+}
+
+model Supplier {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  name        String
+  contactName String   @default("") @map("contact_name")
+  phone       String   @default("")
+  whatsapp    String   @default("")
+  category    String   @default("LENTES") // LENTES | ARMACOES | LABORATORIO | ACESSORIOS | SERVICOS | OUTROS
+  address     String   @default("")
+  products    String   @default("") @db.Text
+  terms       String   @default("") @db.Text
+  notes       String   @default("") @db.Text
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  tenant    Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  orders    OpticalOrder[]
+  approvals SupplierOrderApproval[]
+
+  @@index([tenantId, category])
+  @@map("suppliers")
+}
+
+model OpticalOrder {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  contactId       String?  @map("contact_id") @db.Uuid
+  clientName      String   @map("client_name")
+  clientPhone     String   @default("") @map("client_phone")
+  supplierId      String?  @map("supplier_id") @db.Uuid
+  assignedStaff   String   @default("") @map("assigned_staff")
+  stage           String   @default("VENDA_REALIZADA")
+  prescription    String   @default("") @db.Text
+  frameDetails    String   @default("") @map("frame_details") @db.Text
+  lensDetails     String   @default("") @map("lens_details") @db.Text
+  estimatedDelivery String @default("") @map("estimated_delivery")
+  totalAmount     Float    @default(0) @map("total_amount")
+  stageHistory    Json     @default("[]") @map("stage_history")
+  notes           String   @default("") @db.Text
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  tenant    Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  supplier  Supplier?               @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  approvals SupplierOrderApproval[]
+
+  @@index([tenantId, stage])
+  @@map("optical_orders")
+}
+
+model SupplierOrderApproval {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  opticalOrderId  String?   @map("optical_order_id") @db.Uuid
+  conversationId  String?   @map("conversation_id") @db.Uuid
+  supplierId      String?   @map("supplier_id") @db.Uuid
+  supplierName    String    @default("") @map("supplier_name")
+  supplierWhatsapp String   @default("") @map("supplier_whatsapp")
+  clientName      String    @map("client_name")
+  category        String    @default("LENTES")
+  productSummary  String    @map("product_summary")
+  specifications  Json      @default("{}")
+  preparedMessage String    @map("prepared_message") @db.Text
+  approvedMessage String?   @map("approved_message") @db.Text
+  status          String    @default("PENDING") // PENDING | APPROVED_SENT | FAILED_SEND | REJECTED
+  approvedByName  String?   @map("approved_by_name")
+  approvedByUserId String?  @map("approved_by_user_id") @db.Uuid
+  approvedAt      DateTime? @map("approved_at")
+  sentExternalId  String?   @map("sent_external_id")
+  errorMessage    String?   @map("error_message")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  opticalOrder OpticalOrder? @relation(fields: [opticalOrderId], references: [id], onDelete: SetNull)
+  supplier     Supplier?     @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, status])
+  @@map("supplier_order_approvals")
+}
+
+model LLMUsageLog {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  provider     String
+  model        String
+  promptTokens Int      @default(0) @map("prompt_tokens")
+  outputTokens Int      @default(0) @map("output_tokens")
+  latencyMs    Int      @default(0) @map("latency_ms")
+  success      Boolean  @default(true)
+  errorMessage String?  @map("error_message")
+  usedFallback Boolean  @default(false) @map("used_fallback")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, createdAt])
+  @@map("llm_usage_logs")
 }

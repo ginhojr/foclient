@@ -18,6 +18,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useFoclient } from '../../context/FoclientContext';
+import { ChatModelSelector } from '../ChatModelSelector';
 import { CRM_STAGES, CrmStage } from '../../types/foclient';
 import { filterConversations, formatBRL } from '../../utils/foclientLogic';
 
@@ -317,27 +318,30 @@ export function InboxScreen() {
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => toggleConversationAI(activeConversation.id)}
-                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                    activeConversation.aiActive
-                      ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs'
-                      : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
-                  }`}
-                >
-                  {activeConversation.aiActive ? (
-                    <>
-                      <UserCheck className="w-4 h-4" />
-                      <span>Assumir da IA</span>
-                    </>
-                  ) : (
-                    <>
-                      <Bot className="w-4 h-4" />
-                      <span>Devolver para IA</span>
-                    </>
-                  )}
-                </button>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <ChatModelSelector />
+                  <button
+                    type="button"
+                    onClick={() => toggleConversationAI(activeConversation.id)}
+                    className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                      activeConversation.aiActive
+                        ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs'
+                        : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
+                    }`}
+                  >
+                    {activeConversation.aiActive ? (
+                      <>
+                        <UserCheck className="w-4 h-4" />
+                        <span>Assumir da IA</span>
+                      </>
+                    ) : (
+                      <>
+                        <Bot className="w-4 h-4" />
+                        <span>Devolver para IA</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
 
               {/* Messages Feed */}

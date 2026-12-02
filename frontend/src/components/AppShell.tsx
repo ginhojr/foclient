@@ -7,6 +7,7 @@ import {
   Check,
   ChevronDown,
   CreditCard,
+  Glasses,
   Kanban,
   LayoutDashboard,
   LogOut,
@@ -37,6 +38,10 @@ const SCREEN_META: Record<ScreenId, { title: string; subtitle: string }> = {
   schedule: {
     title: 'Agenda Inteligente',
     subtitle: 'Calendário compartilhado em tempo real entre IA, WhatsApp e equipe',
+  },
+  optics: {
+    title: 'Ótica & Aprovação de Fornecedores',
+    subtitle: 'Fornecedores, esteira de produção (13 etapas) e Central de Aprovação Humana',
   },
   kanban: {
     title: 'CRM Kanban',
@@ -87,6 +92,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     toggleTheme,
     setGlobalSearchOpen,
     markAllNotificationsRead,
+    openNotification,
     dismissToast,
   } = useFoclient();
 
@@ -114,6 +120,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       badge: metrics.unreadTotal > 0 ? metrics.unreadTotal : undefined,
     },
     { id: 'schedule', label: 'Agenda Inteligente', icon: Calendar },
+    { id: 'optics', label: 'Ótica & Fornecedores', icon: Glasses },
     { id: 'kanban', label: 'CRM Kanban', icon: Kanban },
     { id: 'contacts', label: 'Contatos & LGPD', icon: Users },
     { id: 'ai-studio', label: 'Agentes de IA', icon: Bot },
@@ -532,7 +539,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                           key={n.id}
                           type="button"
                           onClick={() => {
-                            setActiveScreen(n.screen);
+                            openNotification(n);
                             setNotifOpen(false);
                           }}
                           className={`w-full text-left px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors ${
