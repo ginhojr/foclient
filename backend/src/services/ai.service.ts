@@ -271,7 +271,7 @@ export async function generateAgentReply(params: {
   const asksHours = HOURS_KEYWORDS.some((kw) => norm.includes(kw));
   const asksServicesCatalog = isServicesCatalogQuestion(params.userMessage);
   const asksInsurance =
-    /\b(convenio|convenios|plano|planos|unimed|bradesco|sulamerica|amil|odonto|reembolso|particular)\b/.test(
+    /\b(convenio|convenios|plano|planos|unimed|bradesco|sulamerica|sul\s+america|amil|odonto|reembolso|particular)\b/.test(
       norm
     );
 
@@ -345,10 +345,16 @@ export async function generateAgentReply(params: {
     if (!asksInsurance) return null;
     if (insurances.length === 0) return null;
 
+    const normNoSpaces = norm.replace(/\s+/g, '');
     const matchedIns: HealthInsurance | undefined = insurances.find((ins) => {
       const insNorm = normalizeText(ins.name);
+      const insNoSpaces = insNorm.replace(/\s+/g, '');
       const firstWord = insNorm.split(/\s+/)[0];
-      return norm.includes(insNorm) || (firstWord.length >= 4 && norm.includes(firstWord));
+      return (
+        norm.includes(insNorm) ||
+        normNoSpaces.includes(insNoSpaces) ||
+        (firstWord.length >= 4 && (norm.includes(firstWord) || normNoSpaces.includes(firstWord)))
+      );
     });
 
     if (matchedIns) {
@@ -571,17 +577,23 @@ export async function generateAgentReply(params: {
     });
   }
 
-  // 1c. PRIORITY: Health Insurance lookup ("Convênio médico", "Vocês aceitam Bradesco?")
-  const insuranceReply = handleInsuranceQuery();
-  if (insuranceReply) {
-    ctx.stage = 'discovery';
-    ctx.awaiting = 'confirm_check_availability';
-    return finalize({
-      text: insuranceReply,
-      triggeredHandoff: false,
-      includedPixOffer: false,
-      provider: 'humanized-conversational-engine',
-    });
+  // 1c. PRIORITY: Health Insurance lookup — EXCEPT when client is confirming a pending booking!
+  const isConfirmingBookingNow =
+    ctx.awaiting === 'confirm_booking' ||
+    /\b(confirmo|confirmar)\b.*\b(agendamento|consulta|horario|reserva)\b/.test(norm);
+
+  if (!isConfirmingBookingNow) {
+    const insuranceReply = handleInsuranceQuery();
+    if (insuranceReply) {
+      ctx.stage = 'discovery';
+      ctx.awaiting = 'confirm_check_availability';
+      return finalize({
+        text: insuranceReply,
+        triggeredHandoff: false,
+        includedPixOffer: false,
+        provider: 'humanized-conversational-engine',
+      });
+    }
   }
 
   // 1d. OPTICS / SUPPLIER CONFIRMED-ORDER DETECTION (creates PENDING Human Approval, NEVER auto-sends!)
