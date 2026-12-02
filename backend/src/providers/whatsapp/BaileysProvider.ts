@@ -39,6 +39,7 @@ interface TenantSessionRuntime {
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   hadCredsBeforeConnect: boolean;
   sentExternalIds: Set<string>;
+  processedExternalIds: Set<string>;
   jidByNormalizedPhone: Map<string, string>;
 }
 
@@ -122,6 +123,7 @@ export class BaileysProvider implements IWhatsAppProvider {
         reconnectTimer: null,
         hadCredsBeforeConnect: false,
         sentExternalIds: new Set<string>(),
+        processedExternalIds: new Set<string>(),
         jidByNormalizedPhone: new Map<string, string>(),
       };
       this.sessions.set(tenantId, rt);
@@ -387,6 +389,18 @@ export class BaileysProvider implements IWhatsAppProvider {
             continue;
           }
 
+          // Synchronous atomic dedupe BEFORE any async audio download / DB query
+          if (externalId) {
+            if (rt.processedExternalIds.has(externalId)) {
+              continue;
+            }
+            rt.processedExternalIds.add(externalId);
+            if (rt.processedExternalIds.size > 1000) {
+              const oldest = rt.processedExternalIds.values().next().value;
+              if (oldest) rt.processedExternalIds.delete(oldest);
+            }
+          }
+
           let textContent =
             msg.message.conversation ||
             msg.message.extendedTextMessage?.text ||
@@ -602,7 +616,12 @@ export class BaileysProvider implements IWhatsAppProvider {
       const existingBatch = this.pendingAiBatches.get(batchKey);
       if (existingBatch) {
         clearTimeout(existingBatch.timer);
-        existingBatch.messages.push(content);
+        const lastMsgNorm = (existingBatch.messages[existingBatch.messages.length - 1] ?? '')
+          .trim()
+          .toLowerCase();
+        if (content.trim().toLowerCase() !== lastMsgNorm) {
+          existingBatch.messages.push(content);
+        }
         existingBatch.remoteJid = remoteJid;
       }
 

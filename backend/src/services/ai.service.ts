@@ -706,6 +706,7 @@ export async function generateAgentReply(params: {
     ctx.introduced
       ? 'VOCÊ JÁ SE APRESENTOU NESTA CONVERSA. NÃO repita saudações nem se apresente de novo.'
       : 'Apresente-se brevemente em 1 frase.',
+    'REGRA ABSOLUTA DE AGENDA: Você NÃO tem permissão para gravar agendamentos diretamente. NUNCA diga "Agendamento confirmado" nem afirme que marcou ou reservou um horário. Se o cliente quiser confirmar um agendamento, peça para responder "1" ou "Sim, confirmar agendamento" para o sistema registrar oficialmente na agenda.',
     `Serviços:\n${servicesContext}`,
     unitsContext ? `Unidades:\n${unitsContext}` : '',
     insurancesContext ? `Convênios:\n${insurancesContext}` : '',

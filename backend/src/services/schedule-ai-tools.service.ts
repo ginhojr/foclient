@@ -253,13 +253,15 @@ export function extractTimeFromMessage(normMsg: string): string | null {
 
 export function isAffirmativeResponse(normMsg: string): boolean {
   const clean = normMsg.replace(/[!?.,]+/g, '').trim();
-  return /^(sim|s|claro|com certeza|eu gostaria|gostaria|quero|quero sim|pode|pode sim|pode ver|pode verificar|pode confirmar|confirmar|confirmo|esta correto|tudo certo|por favor|ok|beleza|otimo|perfeito|bora|vamos)$/.test(
-    clean
+  return (
+    /^(sim|s|claro|com certeza|eu gostaria|gostaria|quero|quero sim|pode|pode sim|pode ver|pode verificar|pode confirmar|pode agendar|pode marcar|confirmar|confirmo|confirmado|sim confirmado|sim confirmo|esta confirmado|esta correto|tudo certo|tudo ok|combinado|fechado|por favor|ok|beleza|otimo|perfeito|bora|vamos)$/.test(
+      clean
+    ) || /^(sim|ok|perfeito|beleza)\s+(confirm\w*|pode\w*|certo|correto|fechado|combinado|agendar|marcar)\b/.test(clean)
   );
 }
 
 export function isReserveIntent(normMsg: string): boolean {
-  return /\b(reservar|quero reservar|pode marcar|marcar esse|confirma|confirmar|fechar esse|vou querer)\b/.test(
+  return /\b(reservar|quero reservar|pode marcar|pode agendar|marcar esse|confirma|confirmar|confirmo|confirmado|fechar esse|vou querer)\b/.test(
     normMsg
   );
 }
