@@ -477,6 +477,20 @@ export async function handleAIScheduleTool(params: {
     units[0] ??
     null;
 
+  // Persist resolved service/professional/unit into conversation context immediately
+  // so follow-up messages ("dia 5 às 9:30") NEVER revert to an older service!
+  if (matchedService) {
+    ctx.pendingServiceId = matchedService.id;
+    ctx.pendingServiceName = matchedService.name;
+    ctx.topic = matchedService.name;
+  }
+  if (matchedProfessional) {
+    ctx.pendingProfessionalId = matchedProfessional.id;
+  }
+  if (matchedUnit) {
+    ctx.pendingUnitId = matchedUnit.id;
+  }
+
   // Check if customer picked a numbered option ("10", "opção 3", "3.")
   const numChoiceMatch = norm.match(/^(?:(?:quero\s+a\s+|a\s+)?opcao\s+)?(\d{1,2})\.?$/);
   let chosenOption: PresentedOption | undefined;

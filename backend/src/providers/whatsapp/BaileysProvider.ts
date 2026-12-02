@@ -578,17 +578,42 @@ export class BaileysProvider implements IWhatsAppProvider {
       });
     }
 
-    // 3. Save Contact Message in Neon
-    const savedMsg = await prisma.message.create({
-      data: {
-        tenantId,
-        conversationId: conversation.id,
-        senderType: 'CONTACT',
-        senderName: contact.name,
-        content,
-        externalId: externalId || undefined,
-      },
-    });
+    // 3. Save Contact Message in Neon with PostgreSQL transactional advisory lock on externalId
+    // Guarantees ZERO duplicates even if TWO backend servers are connected to the same Neon DB!
+    let savedMsg;
+    if (externalId) {
+      const lockKey = `foclient:wa_msg:${tenantId}:${externalId}`;
+      const txResult = await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+        const dup = await tx.message.findFirst({
+          where: { tenantId, externalId },
+          select: { id: true },
+        });
+        if (dup) return null;
+        return tx.message.create({
+          data: {
+            tenantId,
+            conversationId: conversation.id,
+            senderType: 'CONTACT',
+            senderName: contact.name,
+            content,
+            externalId,
+          },
+        });
+      });
+      if (!txResult) return; // Already processed by another instance or duplicate event!
+      savedMsg = txResult;
+    } else {
+      savedMsg = await prisma.message.create({
+        data: {
+          tenantId,
+          conversationId: conversation.id,
+          senderType: 'CONTACT',
+          senderName: contact.name,
+          content,
+        },
+      });
+    }
 
     const fullConv = await prisma.conversation.findUnique({
       where: { id: conversation.id },
