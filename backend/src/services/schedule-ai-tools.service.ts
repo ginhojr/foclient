@@ -319,8 +319,11 @@ export function isScheduleIntentMessage(
     'reagendar',
     'remarcar',
     'mudar horario',
+    'mudar de horario',
     'trocar horario',
+    'trocar de horario',
     'alterar horario',
+    'alterar de horario',
     'cancelar agendamento',
     'cancelar consulta',
     'cancelar horario',
@@ -400,16 +403,38 @@ export async function handleAIScheduleTool(params: {
     name: params.agentName,
   };
 
-  // Match service
-  const explicitService = services.find((s) => {
+  // Match service by best score (prioritizing Consulta / Avaliação Clínica Geral for general/initial/pain complaints!)
+  const wantsGeneralOrInitial =
+    /\b(consulta geral|avaliacao geral|avaliacao inicial|consulta inicial|clinica geral|dor no dente|dor de dente|sentindo dor|triagem|rotina)\b/.test(
+      norm
+    ) && !/\b(3d|digital|lente|clareamento|implante|aparelho|siso|extracao)\b/.test(norm);
+
+  let explicitService: (typeof services)[number] | undefined;
+  let bestSvcScore = 0;
+
+  for (const s of services) {
     const sNorm = normalizeText(s.name);
-    const tokens = sNorm.split(/\s+/).filter((t) => t.length > 3);
-    return norm.includes(sNorm) || tokens.some((t) => norm.includes(t));
-  });
+    let score = 0;
+    if (norm.includes(sNorm)) score += 20;
+    if (wantsGeneralOrInitial && (sNorm.includes('geral') || sNorm.includes('clinica geral'))) {
+      score += 15;
+    }
+    const tokens = sNorm.split(/[\s/]+/).filter((t) => t.length > 3);
+    for (const t of tokens) {
+      if (norm.includes(t)) score += 3;
+    }
+    if (score > bestSvcScore) {
+      bestSvcScore = score;
+      explicitService = s;
+    }
+  }
+
   const pendingService = ctx.pendingServiceId
     ? services.find((s) => s.id === ctx.pendingServiceId)
     : undefined;
-  const matchedService = explicitService ?? pendingService ?? services[0] ?? null;
+  const generalFallback = services.find((s) => normalizeText(s.name).includes('geral'));
+  const matchedService =
+    explicitService ?? pendingService ?? generalFallback ?? services[0] ?? null;
 
   // Match compatible professional (respecting professional.serviceIds compatibility!)
   const compatibleProfessionals = matchedService
