@@ -13,6 +13,7 @@ import { detectConfirmedOrderAndPrepareApproval } from './optical.service';
 import {
   handleAIScheduleTool,
   isAffirmativeResponse,
+  isBusinessHoursOrLocationQuestion,
   isScheduleIntentMessage,
   isServicesCatalogQuestion,
 } from './schedule-ai-tools.service';
@@ -574,6 +575,41 @@ export async function generateAgentReply(params: {
       triggeredHandoff: false,
       includedPixOffer: false,
       provider: 'schedule-tool',
+    });
+  }
+
+  // 1b-ter. PRIORITY: Business Hours & Clinic Units / Location BEFORE schedule tool!
+  if (isBusinessHoursOrLocationQuestion(cleanedUserMessage)) {
+    const bh = (scheduleConfig?.businessHours ?? {}) as Record<
+      string,
+      { enabled?: boolean; open?: string; close?: string; breakStart?: string; breakEnd?: string }
+    >;
+    const mon = bh['1'];
+    const sat = bh['6'];
+    const sun = bh['0'];
+    const breakLabel =
+      mon?.breakStart && mon?.breakEnd ? ` (intervalo das ${mon.breakStart} às ${mon.breakEnd})` : '';
+    const hoursDesc = mon?.enabled
+      ? `• *Segunda a Sexta:* das ${mon.open} às ${mon.close}${breakLabel}` +
+        (sat?.enabled ? `\n• *Sábado:* das ${sat.open} às ${sat.close}` : '\n• *Sábado:* fechado') +
+        (sun?.enabled ? `\n• *Domingo:* das ${sun.open} às ${sun.close}` : '\n• *Domingo:* fechado')
+      : 'Atendemos em horário comercial.';
+
+    const unitLines =
+      units.length > 0
+        ? `\n\n📍 *Nossas unidades:*\n` +
+          units
+            .map((u) => `• *${u.name}*${u.address ? ` — ${u.address}` : ''}`)
+            .join('\n')
+        : '';
+
+    return finalize({
+      text:
+        `Aqui na *${tenantName}*, nosso horário de atendimento é:\n\n${hoursDesc}${unitLines}\n\n` +
+        `Posso te ajudar com mais alguma informação ou deseja consultar horários livres para agendamento?`,
+      triggeredHandoff: false,
+      includedPixOffer: false,
+      provider: 'humanized-conversational-engine',
     });
   }
 

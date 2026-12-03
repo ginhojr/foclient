@@ -278,12 +278,22 @@ export function isServicesCatalogQuestion(userMessage: string): boolean {
   );
 }
 
+export function isBusinessHoursOrLocationQuestion(userMessage: string): boolean {
+  const norm = normalizeText(userMessage);
+  return (
+    /\b(horario|horarios)\s+(de\s+)?(atendimento|funcionamento|abertura|fechamento)\b/.test(norm) ||
+    /\b(que horas abre|que horas fecha|quais dias.*(abert|atua|funcion)|dias de funcionamento|dias e horarios de funcionamento|funciona sabado|abre sabado|abre domingo|onde fica|qual o endereco|quais unidades|endereco da clinica)\b/.test(
+      norm
+    )
+  );
+}
+
 export function isScheduleIntentMessage(
   userMessage: string,
   ctx?: ConversationAIContext
 ): boolean {
-  // NEVER hijack a general services catalog question ("Quais os serviços disponível?")!
-  if (isServicesCatalogQuestion(userMessage)) {
+  // NEVER hijack a general services catalog question OR business hours/location question!
+  if (isServicesCatalogQuestion(userMessage) || isBusinessHoursOrLocationQuestion(userMessage)) {
     return false;
   }
 
@@ -540,7 +550,17 @@ export async function handleAIScheduleTool(params: {
 
   // 0. HANDLE EXPLICIT BOOKING CONFIRMATION STEP (Resumo Prévio -> Confirmar no Neon!)
   if (ctx.awaiting === 'confirm_booking' && ctx.pendingDate && ctx.pendingTime) {
-    if (isAffirmativeResponse(norm) || /^1\.?$/.test(norm)) {
+    const wantsChange = /\b(nao|alterar|mudar|trocar|errado|cancelar|corrigir|opcao\s*2|opcao\s*dois)\b/.test(
+      norm
+    ) || /^2\.?$/.test(norm);
+    const wantsConfirm =
+      !wantsChange &&
+      (isAffirmativeResponse(norm) ||
+        /^1\.?$/.test(norm) ||
+        /\b(sim|confirmo|confirmado|confirmar|opcao\s*1|opcao\s*um|pode\s*marcar|pode\s*confirmar|esta\s*correto|tudo\s*certo)\b/.test(
+          norm
+        ));
+    if (wantsConfirm) {
       const startAt = buildBrazilDateTime(ctx.pendingDate, ctx.pendingTime);
       try {
         // Check if this is a reschedule of an existing active appointment
