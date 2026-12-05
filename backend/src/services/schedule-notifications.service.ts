@@ -38,14 +38,40 @@ function hasWhatsappConsent(contact?: Contact | null): boolean {
   return true;
 }
 
+function formatReminderOffsetLabel(params: {
+  reminderOffsetMinutes?: number | null;
+  reminderOffsetHours?: number | null;
+}): string {
+  const mins =
+    params.reminderOffsetMinutes ??
+    (params.reminderOffsetHours != null ? params.reminderOffsetHours * 60 : 120);
+  if (mins >= 1440) {
+    const days = Math.round(mins / 1440);
+    return days === 1 ? '1 dia' : `${days} dias`;
+  }
+  if (mins >= 60) {
+    const hours = Math.round(mins / 60);
+    return hours === 1 ? '1 hora' : `${hours} horas`;
+  }
+  return mins === 1 ? '1 minuto' : `${mins} minutos`;
+}
+
 function buildNotificationText(params: {
   tenantName: string;
   type: AppointmentNotificationType;
   appointment: AppointmentWithRelations;
   timezone: string;
   reminderOffsetHours?: number | null;
+  reminderOffsetMinutes?: number | null;
 }): string {
-  const { tenantName, type, appointment, timezone, reminderOffsetHours } = params;
+  const {
+    tenantName,
+    type,
+    appointment,
+    timezone,
+    reminderOffsetHours,
+    reminderOffsetMinutes,
+  } = params;
   const { dateStr, timeStr } = formatDateTimeBR(appointment.startAt, timezone);
   const profLine = appointment.professional ? `\n👩‍⚕️ Profissional: ${appointment.professional.name}` : '';
   const unitLine = appointment.unit ? `\n📍 Unidade: ${appointment.unit.name}` : '';
@@ -77,13 +103,13 @@ function buildNotificationText(params: {
         `Quando quiser agendar um novo horário, é só nos chamar aqui!`
       );
     case 'REMINDER': {
-      const hoursLabel =
-        reminderOffsetHours && reminderOffsetHours >= 24
-          ? `${Math.round(reminderOffsetHours / 24)} dia(s)`
-          : `${reminderOffsetHours ?? 2} hora(s)`;
+      const offsetLabel = formatReminderOffsetLabel({
+        reminderOffsetMinutes,
+        reminderOffsetHours,
+      });
       return (
         `⏰ *Lembrete de Agendamento — ${tenantName}*\n` +
-        `Olá, ${appointment.clientName}! Lembramos que seu atendimento será em aproximadamente *${hoursLabel}*:\n` +
+        `Olá, ${appointment.clientName}! Lembramos que seu atendimento será em aproximadamente *${offsetLabel}*:\n` +
         `📌 Serviço: *${appointment.serviceName}*\n` +
         `📅 Data: *${dateStr}* às *${timeStr}*` +
         `${profLine}${unitLine}\n\n` +
@@ -256,27 +282,33 @@ export async function scheduleAppointmentReminders(params: {
     return;
   }
 
-  const offsets = (config.reminderHoursBefore ?? [24, 2]).filter((h) => h > 0);
-  if (offsets.length === 0) return;
+  const offsetsMinutes = (
+    config.reminderMinutesBefore && config.reminderMinutesBefore.length > 0
+      ? config.reminderMinutesBefore
+      : (config.reminderHoursBefore ?? [24, 2]).map((h) => h * 60)
+  ).filter((m) => m > 0);
+  if (offsetsMinutes.length === 0) return;
 
   const tenant = await prisma.tenant.findUnique({ where: { id: tenantId } });
   const tenantName = tenant?.name ?? 'FOCLIENT';
   const now = Date.now();
 
-  for (const hoursBefore of offsets) {
-    const scheduledMs = appointment.startAt.getTime() - hoursBefore * 60 * 60 * 1000;
+  for (const minutesBefore of offsetsMinutes) {
+    const scheduledMs = appointment.startAt.getTime() - minutesBefore * 60 * 1000;
     if (scheduledMs <= now - 5 * 60 * 1000) {
       // Reminder window already in the past; skip to avoid late spam
       continue;
     }
 
-    const dedupeKey = `${appointment.id}:REMINDER:${hoursBefore}h:${appointment.startAt.toISOString()}`;
+    const hoursApprox = minutesBefore >= 60 ? Math.round(minutesBefore / 60) : 0;
+    const dedupeKey = `${appointment.id}:REMINDER:${minutesBefore}m:${appointment.startAt.toISOString()}`;
     const messagePreview = buildNotificationText({
       tenantName,
       type: 'REMINDER',
       appointment,
       timezone: config.timezone || 'America/Sao_Paulo',
-      reminderOffsetHours: hoursBefore,
+      reminderOffsetHours: hoursApprox,
+      reminderOffsetMinutes: minutesBefore,
     });
 
     await prisma.appointmentNotification.upsert({
@@ -286,7 +318,8 @@ export async function scheduleAppointmentReminders(params: {
         tenantId,
         appointmentId: appointment.id,
         type: 'REMINDER',
-        reminderOffsetHours: hoursBefore,
+        reminderOffsetHours: hoursApprox,
+        reminderOffsetMinutes: minutesBefore,
         scheduledFor: new Date(Math.max(scheduledMs, now)),
         status: hasWhatsappConsent(appointment.contact) ? 'PENDING' : 'SKIPPED_NO_CONSENT',
         recipientPhone: appointment.clientPhone,
@@ -337,10 +370,11 @@ export async function sendManualAppointmentReminder(
     prisma.scheduleConfig.findUnique({ where: { tenantId } }),
   ]);
 
-  const hoursLeft = Math.max(
+  const minutesLeft = Math.max(
     1,
-    Math.round((appointment.startAt.getTime() - Date.now()) / (60 * 60 * 1000))
+    Math.round((appointment.startAt.getTime() - Date.now()) / (60 * 1000))
   );
+  const hoursLeft = minutesLeft >= 60 ? Math.round(minutesLeft / 60) : 0;
 
   const messagePreview = buildNotificationText({
     tenantName: tenant?.name ?? 'FOCLIENT',
@@ -348,6 +382,7 @@ export async function sendManualAppointmentReminder(
     appointment,
     timezone: config?.timezone || 'America/Sao_Paulo',
     reminderOffsetHours: hoursLeft,
+    reminderOffsetMinutes: minutesLeft,
   });
 
   const notif = await prisma.appointmentNotification.create({
@@ -356,6 +391,7 @@ export async function sendManualAppointmentReminder(
       appointmentId: appointment.id,
       type: 'REMINDER',
       reminderOffsetHours: hoursLeft,
+      reminderOffsetMinutes: minutesLeft,
       scheduledFor: new Date(),
       status: hasWhatsappConsent(appointment.contact) ? 'PENDING' : 'SKIPPED_NO_CONSENT',
       recipientPhone: appointment.clientPhone,

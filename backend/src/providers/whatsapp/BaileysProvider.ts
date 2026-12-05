@@ -874,6 +874,10 @@ export class BaileysProvider implements IWhatsAppProvider {
       }
     }
 
+    if (digits.length >= 14 && !digits.startsWith('55')) {
+      return `${digits}@lid`;
+    }
+
     return `${digits}@s.whatsapp.net`;
   }
 

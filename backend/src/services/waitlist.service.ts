@@ -448,13 +448,28 @@ export async function handleReminderConfirmationReply(params: {
   appointmentId?: string;
 }> {
   const norm = normalizeText(params.userMessage);
-  const isOpt1 =
-    norm === '1' ||
-    /\b(confirmar presenca|confirmo presenca|estarei la|vou comparecer)\b/.test(norm);
+  const cleanNorm = norm.replace(/[!?.,]+/g, '').trim();
+
   const isOpt2 =
-    norm === '2' ||
-    /\b(nao poderei comparecer|nao vou poder ir|nao consigo ir|cancelar consulta)\b/.test(norm);
-  const isOpt3 = norm === '3' || /\b(solicitar reagendamento)\b/.test(norm);
+    /^(?:(?:opcao|numero)\s+)?2$/.test(cleanNorm) ||
+    /\b(nao poderei comparecer|nao vou poder ir|nao consigo ir|nao vou conseguir|nao vou poder comparecer|cancelar consulta|desmarcar consulta|nao confirmo)\b/.test(
+      cleanNorm
+    );
+  const isOpt3 =
+    /^(?:(?:opcao|numero)\s+)?3$/.test(cleanNorm) ||
+    /\b(solicitar reagendamento|quero reagendar|preciso reagendar|preciso remarcar|quero remarcar)\b/.test(
+      cleanNorm
+    );
+  const isOpt1 =
+    !isOpt2 &&
+    !isOpt3 &&
+    (/^(?:(?:opcao|numero)\s+)?1$/.test(cleanNorm) ||
+      /^(sim|confirmo|confirmado|ok|pode confirmar|vou sim|estarei la|estarei presente)$/.test(
+        cleanNorm
+      ) ||
+      /\b(confirmar presenca|confirmo presenca|presenca confirmada|estarei la|estarei presente|vou comparecer|pode confirmar|sim confirmo|ok confirmo|vou sim)\b/.test(
+        cleanNorm
+      ));
 
   if (!isOpt1 && !isOpt2 && !isOpt3) return { handled: false };
 
@@ -499,10 +514,20 @@ export async function handleReminderConfirmationReply(params: {
   const { dateStr, timeStr } = formatDateTimeBR(appt.startAt);
 
   if (isOpt1) {
+    const confirmedNow = formatDateTimeBR(new Date());
+    const confirmationStamp = `✅ Confirmou presença via WhatsApp em ${confirmedNow.dateStr.slice(0, 5)} às ${confirmedNow.timeStr}`;
+    const existingInternalNotes = (appt.internalNotes || '').trim();
+    const nextInternalNotes = existingInternalNotes.includes('Confirmou presença via WhatsApp')
+      ? existingInternalNotes
+      : existingInternalNotes
+        ? `${existingInternalNotes}\n${confirmationStamp}`
+        : confirmationStamp;
+
     await updateAppointment({
       tenantId: params.tenantId,
       appointmentId: appt.id,
       status: 'CONFIRMED',
+      internalNotes: nextInternalNotes,
       actor: { type: 'AI', name: 'Confirmação via Lembrete WhatsApp' },
     });
     return {

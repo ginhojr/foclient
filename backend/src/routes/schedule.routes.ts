@@ -108,6 +108,7 @@ const configUpdateSchema = z.object({
   allowAiCancel: z.boolean().optional(),
   requireCancelAdvanceMinutes: z.coerce.number().int().min(0).max(10080).optional(),
   reminderHoursBefore: z.array(z.coerce.number().int().min(1).max(168)).optional(),
+  reminderMinutesBefore: z.array(z.coerce.number().int().min(1).max(10080)).optional(),
   sendConfirmationWhatsapp: z.boolean().optional(),
   sendRescheduleWhatsapp: z.boolean().optional(),
   sendCancelWhatsapp: z.boolean().optional(),
@@ -572,10 +573,16 @@ export async function scheduleRoutes(app: FastifyInstance): Promise<void> {
       }
 
       await ensureTenantScheduleDefaults(request.tenantId);
+      const reminderMinutesBefore =
+        parsed.data.reminderMinutesBefore ??
+        (parsed.data.reminderHoursBefore
+          ? parsed.data.reminderHoursBefore.map((h) => h * 60)
+          : undefined);
       const updated = await prisma.scheduleConfig.update({
         where: { tenantId: request.tenantId },
         data: {
           ...parsed.data,
+          ...(reminderMinutesBefore ? { reminderMinutesBefore } : {}),
           businessHours: parsed.data.businessHours
             ? (parsed.data.businessHours as unknown as Prisma.InputJsonValue)
             : undefined,

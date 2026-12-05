@@ -42,6 +42,7 @@ export interface ScheduleConfig {
   allowAiCancel: boolean;
   requireCancelAdvanceMinutes: number;
   reminderHoursBefore: number[];
+  reminderMinutesBefore?: number[];
   sendConfirmationWhatsapp: boolean;
   sendRescheduleWhatsapp: boolean;
   sendCancelWhatsapp: boolean;
@@ -144,6 +145,7 @@ export interface AppointmentNotificationRecord {
   appointmentId: string;
   type: 'CONFIRMATION' | 'REMINDER' | 'RESCHEDULE' | 'CANCELLATION' | 'UPDATE';
   reminderOffsetHours: number | null;
+  reminderOffsetMinutes?: number | null;
   scheduledFor: string;
   sentAt: string | null;
   status: 'PENDING' | 'SENT' | 'FAILED' | 'SKIPPED_NO_CONSENT';

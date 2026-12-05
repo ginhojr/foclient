@@ -416,6 +416,7 @@ model ScheduleConfig {
   allowAiCancel               Boolean  @default(true) @map("allow_ai_cancel")
   requireCancelAdvanceMinutes Int      @default(60) @map("require_cancel_advance_minutes")
   reminderHoursBefore         Int[]    @default([24, 2]) @map("reminder_hours_before")
+  reminderMinutesBefore       Int[]    @default([1440, 120]) @map("reminder_minutes_before")
   sendConfirmationWhatsapp    Boolean  @default(true) @map("send_confirmation_whatsapp")
   sendRescheduleWhatsapp      Boolean  @default(true) @map("send_reschedule_whatsapp")
   sendCancelWhatsapp          Boolean  @default(true) @map("send_cancel_whatsapp")
@@ -584,9 +585,10 @@ model AppointmentNotification {
   id                  String                        @id @default(uuid()) @db.Uuid
   tenantId            String                        @map("tenant_id") @db.Uuid
   appointmentId       String                        @map("appointment_id") @db.Uuid
-  type                AppointmentNotificationType
-  reminderOffsetHours Int?                          @map("reminder_offset_hours")
-  scheduledFor        DateTime                      @map("scheduled_for")
+  type                  AppointmentNotificationType
+  reminderOffsetHours   Int?                          @map("reminder_offset_hours")
+  reminderOffsetMinutes Int?                          @map("reminder_offset_minutes")
+  scheduledFor          DateTime                      @map("scheduled_for")
   sentAt              DateTime?                     @map("sent_at")
   status              AppointmentNotificationStatus @default(PENDING)
   recipientPhone      String                        @map("recipient_phone")

@@ -57,8 +57,8 @@ const STATUS_META: Record<
 > = {
   SCHEDULED: {
     label: 'Agendado',
-    badgeClass: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800',
-    dotClass: 'bg-indigo-500',
+    badgeClass: 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border-amber-200 dark:border-amber-800/80',
+    dotClass: 'bg-amber-400',
   },
   CONFIRMED: {
     label: 'Confirmado',
@@ -93,6 +93,40 @@ const ORIGIN_META: Record<AppointmentOrigin, { label: string; className: string 
   MANUAL: { label: 'Manual', className: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300' },
   WEBSITE: { label: 'Site', className: 'bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300' },
 };
+
+function getConfirmationMeta(appt: AppointmentRecord) {
+  const isConfirmed = appt.status === 'CONFIRMED';
+  const isAwaiting = appt.status === 'SCHEDULED';
+  const waMatch = appt.internalNotes?.match(
+    /Confirmou presen[cç]a via WhatsApp(?: em (\d{2}\/\d{2}))? [àa]s (\d{2}:\d{2})/i
+  );
+  const confirmedViaWhatsapp = isConfirmed && Boolean(waMatch);
+  const confirmedTime = waMatch?.[2] ?? null;
+  const confirmedDate = waMatch?.[1] ?? null;
+  const label = isConfirmed
+    ? confirmedViaWhatsapp && confirmedTime
+      ? `Confirmou via WhatsApp · ${confirmedTime}`
+      : 'Confirmado'
+    : isAwaiting
+      ? 'Aguardando confirmação'
+      : STATUS_META[appt.status].label;
+  const tooltip = isConfirmed
+    ? confirmedViaWhatsapp && confirmedTime
+      ? `Cliente confirmou presença via WhatsApp${confirmedDate ? ` em ${confirmedDate}` : ''} às ${confirmedTime}`
+      : 'Presença confirmada'
+    : isAwaiting
+      ? 'Agendado — aguardando confirmação de presença'
+      : STATUS_META[appt.status].label;
+
+  return {
+    isConfirmed,
+    isAwaiting,
+    confirmedViaWhatsapp,
+    confirmedTime,
+    label,
+    tooltip,
+  };
+}
 
 const WEEKDAY_NAMES = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 const WEEKDAY_FULL = [
@@ -526,6 +560,44 @@ export function ScheduleScreen() {
   ).length;
   const aiBookingsCount = appointments.filter((a) => a.origin === 'AI' && a.status !== 'CANCELLED').length;
 
+  // Confirmation summary for the currently visible period (ignores filterStatus so quick-filter pills stay accurate)
+  const periodConfirmationStats = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const weekSet = new Set(weekDays);
+    const monthPrefix = anchorDate.slice(0, 7);
+
+    const inScope = appointments.filter((a) => {
+      if (a.status === 'CANCELLED') return false;
+      if (filterProf !== 'all' && a.professionalId !== filterProf) return false;
+      if (filterUnit !== 'all' && a.unitId !== filterUnit) return false;
+      if (filterOrigin !== 'all' && a.origin !== filterOrigin) return false;
+      if (
+        q &&
+        !(
+          a.clientName.toLowerCase().includes(q) ||
+          a.clientPhone.toLowerCase().includes(q) ||
+          a.serviceName.toLowerCase().includes(q) ||
+          (a.professionalName ?? '').toLowerCase().includes(q)
+        )
+      ) {
+        return false;
+      }
+
+      if (view === 'day') return a.date === anchorDate;
+      if (view === 'week') return weekSet.has(a.date);
+      if (view === 'month') return a.date.startsWith(monthPrefix);
+      return true;
+    });
+
+    const confirmed = inScope.filter((a) => a.status === 'CONFIRMED').length;
+    const awaiting = inScope.filter((a) => a.status === 'SCHEDULED').length;
+    return {
+      total: inScope.length,
+      confirmed,
+      awaiting,
+    };
+  }, [appointments, view, anchorDate, weekDays, searchQuery, filterProf, filterUnit, filterOrigin]);
+
   return (
     <div className="p-4 lg:p-6 max-w-[1440px] mx-auto space-y-5">
       {/* Feedback Banner */}
@@ -778,6 +850,72 @@ export function ScheduleScreen() {
             </div>
           </div>
 
+          {/* Confirmation Summary & Quick Filter Bar */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                Presenças ({view === 'day' ? formatDateBr(anchorDate) : view === 'week' ? 'Semana' : view === 'month' ? 'Mês' : 'Próximos'}):
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setFilterStatus((prev) => (prev === 'CONFIRMED' ? 'all' : 'CONFIRMED'))
+                }
+                title="Filtrar apenas compromissos confirmados"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-semibold border transition-colors ${
+                  filterStatus === 'CONFIRMED'
+                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                    : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-950'
+                }`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {periodConfirmationStats.confirmed}/{periodConfirmationStats.total} confirmados
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setFilterStatus((prev) => (prev === 'SCHEDULED' ? 'all' : 'SCHEDULED'))
+                }
+                title="Filtrar apenas compromissos aguardando confirmação"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-semibold border transition-colors ${
+                  filterStatus === 'SCHEDULED'
+                    ? 'bg-amber-500 text-white border-amber-500 shadow-xs'
+                    : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/80 hover:bg-amber-100 dark:hover:bg-amber-950/70'
+                }`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    filterStatus === 'SCHEDULED' ? 'bg-white' : 'bg-amber-400'
+                  }`}
+                />
+                {periodConfirmationStats.awaiting} aguardando confirmação
+              </button>
+              {filterStatus !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setFilterStatus('all')}
+                  className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+                >
+                  Limpar filtro
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                Confirmou presença
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-amber-400" />
+                Aguardando resposta
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-1.5 h-3 rounded-full bg-indigo-500" />
+                Barra = profissional
+              </span>
+            </div>
+          </div>
+
           {/* VIEW: DAY */}
           {view === 'day' && (
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
@@ -801,50 +939,61 @@ export function ScheduleScreen() {
                 ) : (
                   filteredAppointments
                     .filter((a) => a.date === anchorDate)
-                    .map((appt) => (
-                      <button
-                        key={appt.id}
-                        type="button"
-                        onClick={() => setSelectedAppt(appt)}
-                        className="w-full p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 text-left transition-colors"
-                      >
-                        <div className="flex items-start gap-3">
-                          <div
-                            className="w-1.5 self-stretch rounded-full shrink-0"
-                            style={{ backgroundColor: appt.professionalColor }}
-                          />
-                          <div>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-xs font-mono font-bold text-indigo-600 dark:text-indigo-400">
-                                {appt.startTime} – {appt.endTime}
-                              </span>
-                              <span className="text-sm font-bold text-slate-900 dark:text-white">
-                                {appt.clientName}
-                              </span>
-                              <span
-                                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                                  ORIGIN_META[appt.origin].className
-                                }`}
-                              >
-                                {ORIGIN_META[appt.origin].label}
-                              </span>
-                            </div>
-                            <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-                              {appt.serviceName} ({appt.durationMinutes} min)
-                              {appt.professionalName ? ` · ${appt.professionalName}` : ''}
-                              {appt.unitName ? ` · ${appt.unitName}` : ''}
-                            </p>
-                          </div>
-                        </div>
-                        <span
-                          className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border self-start sm:self-center ${
-                            STATUS_META[appt.status].badgeClass
+                    .map((appt) => {
+                      const confirmMeta = getConfirmationMeta(appt);
+                      return (
+                        <button
+                          key={appt.id}
+                          type="button"
+                          onClick={() => setSelectedAppt(appt)}
+                          className={`w-full p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left transition-colors ${
+                            confirmMeta.isConfirmed
+                              ? 'bg-emerald-50/60 dark:bg-emerald-950/20 hover:bg-emerald-50 dark:hover:bg-emerald-950/35'
+                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
                           }`}
                         >
-                          {STATUS_META[appt.status].label}
-                        </span>
-                      </button>
-                    ))
+                          <div className="flex items-start gap-3">
+                            <div
+                              className="w-1.5 self-stretch rounded-full shrink-0"
+                              style={{ backgroundColor: appt.professionalColor }}
+                            />
+                            <div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs font-mono font-bold text-indigo-600 dark:text-indigo-400">
+                                  {appt.startTime} – {appt.endTime}
+                                </span>
+                                <span className="text-sm font-bold text-slate-900 dark:text-white">
+                                  {appt.clientName}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                    ORIGIN_META[appt.origin].className
+                                  }`}
+                                >
+                                  {ORIGIN_META[appt.origin].label}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                                {appt.serviceName} ({appt.durationMinutes} min)
+                                {appt.professionalName ? ` · ${appt.professionalName}` : ''}
+                                {appt.unitName ? ` · ${appt.unitName}` : ''}
+                              </p>
+                            </div>
+                          </div>
+                          <span
+                            title={confirmMeta.tooltip}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border self-start sm:self-center shrink-0 ${
+                              STATUS_META[appt.status].badgeClass
+                            }`}
+                          >
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${STATUS_META[appt.status].dotClass}`}
+                            />
+                            {confirmMeta.label}
+                          </span>
+                        </button>
+                      );
+                    })
                 )}
               </div>
             </div>
@@ -855,6 +1004,8 @@ export function ScheduleScreen() {
             <div className="grid grid-cols-1 md:grid-cols-7 gap-2.5">
               {weekDays.map((dayStr, idx) => {
                 const dayAppts = filteredAppointments.filter((a) => a.date === dayStr);
+                const dayActive = dayAppts.filter((a) => a.status !== 'CANCELLED');
+                const dayConfirmed = dayActive.filter((a) => a.status === 'CONFIRMED').length;
                 const isToday = dayStr === todayStr;
                 return (
                   <div
@@ -870,15 +1021,29 @@ export function ScheduleScreen() {
                         <p className="text-[11px] font-semibold text-slate-500 uppercase">
                           {WEEKDAY_NAMES[idx]}
                         </p>
-                        <p
-                          className={`text-sm font-bold ${
-                            isToday
-                              ? 'text-indigo-600 dark:text-indigo-400'
-                              : 'text-slate-900 dark:text-white'
-                          }`}
-                        >
-                          {dayStr.slice(8, 10)}/{dayStr.slice(5, 7)}
-                        </p>
+                        <div className="flex items-center gap-1.5">
+                          <p
+                            className={`text-sm font-bold ${
+                              isToday
+                                ? 'text-indigo-600 dark:text-indigo-400'
+                                : 'text-slate-900 dark:text-white'
+                            }`}
+                          >
+                            {dayStr.slice(8, 10)}/{dayStr.slice(5, 7)}
+                          </p>
+                          {dayActive.length > 0 && (
+                            <span
+                              title={`${dayConfirmed} de ${dayActive.length} confirmados`}
+                              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${
+                                dayConfirmed === dayActive.length
+                                  ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {dayConfirmed}/{dayActive.length} ✓
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <button
                         type="button"
@@ -893,34 +1058,56 @@ export function ScheduleScreen() {
                       {dayAppts.length === 0 ? (
                         <p className="text-[11px] text-slate-400 text-center py-6">Livre</p>
                       ) : (
-                        dayAppts.map((appt) => (
-                          <button
-                            key={appt.id}
-                            type="button"
-                            onClick={() => setSelectedAppt(appt)}
-                            className={`w-full text-left p-2 rounded-lg border text-xs transition-all hover:shadow-xs ${
-                              appt.status === 'CANCELLED'
-                                ? 'opacity-60 line-through bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800'
-                                : 'bg-slate-50/80 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 hover:border-indigo-400'
-                            }`}
-                            style={{ borderLeftWidth: 3, borderLeftColor: appt.professionalColor }}
-                          >
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="font-mono font-bold text-[11px] text-indigo-600 dark:text-indigo-400">
-                                {appt.startTime}
-                              </span>
-                              {appt.origin === 'AI' && (
-                                <Bot className="w-3 h-3 text-violet-500 shrink-0" />
-                              )}
-                            </div>
-                            <p className="font-semibold text-slate-900 dark:text-slate-100 truncate mt-0.5">
-                              {appt.clientName}
-                            </p>
-                            <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                              {appt.serviceName}
-                            </p>
-                          </button>
-                        ))
+                        dayAppts.map((appt) => {
+                          const confirmMeta = getConfirmationMeta(appt);
+                          return (
+                            <button
+                              key={appt.id}
+                              type="button"
+                              onClick={() => setSelectedAppt(appt)}
+                              title={confirmMeta.tooltip}
+                              className={`w-full text-left p-2 rounded-lg border text-xs transition-all hover:shadow-xs ${
+                                appt.status === 'CANCELLED'
+                                  ? 'opacity-60 line-through bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800'
+                                  : confirmMeta.isConfirmed
+                                    ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-800/70 hover:border-emerald-400'
+                                    : 'bg-slate-50/80 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 hover:border-indigo-400'
+                              }`}
+                              style={{ borderLeftWidth: 3, borderLeftColor: appt.professionalColor }}
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="font-mono font-bold text-[11px] text-indigo-600 dark:text-indigo-400">
+                                  {appt.startTime}
+                                </span>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {appt.origin === 'AI' && (
+                                    <Bot className="w-3 h-3 text-violet-500 shrink-0" />
+                                  )}
+                                  {confirmMeta.isConfirmed && (
+                                    <span
+                                      className="inline-flex items-center justify-center px-1.5 py-0.2 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold"
+                                      title={confirmMeta.tooltip}
+                                    >
+                                      ✓
+                                    </span>
+                                  )}
+                                  {confirmMeta.isAwaiting && (
+                                    <span
+                                      className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+                                      title={confirmMeta.tooltip}
+                                    />
+                                  )}
+                                </div>
+                              </div>
+                              <p className="font-semibold text-slate-900 dark:text-slate-100 truncate mt-0.5">
+                                {appt.clientName}
+                              </p>
+                              <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                                {appt.serviceName}
+                              </p>
+                            </button>
+                          );
+                        })
                       )}
                     </div>
                   </div>
@@ -980,16 +1167,35 @@ export function ScheduleScreen() {
                           </button>
                         )}
                       </div>
-                      {dayAppts.slice(0, 3).map((a) => (
-                        <button
-                          key={a.id}
-                          type="button"
-                          onClick={() => setSelectedAppt(a)}
-                          className="w-full text-left px-1.5 py-0.5 rounded text-[10px] truncate bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-medium"
-                        >
-                          {a.startTime} {a.clientName}
-                        </button>
-                      ))}
+                      {dayAppts.slice(0, 3).map((a) => {
+                        const confirmMeta = getConfirmationMeta(a);
+                        return (
+                          <button
+                            key={a.id}
+                            type="button"
+                            onClick={() => setSelectedAppt(a)}
+                            title={confirmMeta.tooltip}
+                            className={`w-full text-left px-1.5 py-0.5 rounded text-[10px] truncate font-medium flex items-center gap-1 ${
+                              a.status === 'CANCELLED'
+                                ? 'line-through opacity-55 bg-slate-100 dark:bg-slate-800 text-slate-500'
+                                : confirmMeta.isConfirmed
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/60'
+                                  : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300'
+                            }`}
+                          >
+                            {confirmMeta.isConfirmed ? (
+                              <span className="text-emerald-600 dark:text-emerald-400 font-bold shrink-0">
+                                ✓
+                              </span>
+                            ) : confirmMeta.isAwaiting ? (
+                              <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+                            ) : null}
+                            <span className="truncate">
+                              {a.startTime} {a.clientName}
+                            </span>
+                          </button>
+                        );
+                      })}
                       {dayAppts.length > 3 && (
                         <span className="text-[10px] text-slate-400 px-1">
                           +{dayAppts.length - 3} mais
@@ -1025,71 +1231,85 @@ export function ScheduleScreen() {
                       </td>
                     </tr>
                   ) : (
-                    filteredAppointments.map((appt) => (
-                      <tr
-                        key={appt.id}
-                        className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 cursor-pointer"
-                        onClick={() => setSelectedAppt(appt)}
-                      >
-                        <td className="py-3 px-4 font-mono">
-                          <div className="font-semibold text-slate-900 dark:text-white">
-                            {formatDateBr(appt.date)}
-                          </div>
-                          <div className="text-[11px] text-indigo-600 dark:text-indigo-400">
-                            {appt.startTime} – {appt.endTime}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="font-semibold text-slate-900 dark:text-white">
-                            {appt.clientName}
-                          </div>
-                          <div className="text-[11px] text-slate-500 font-mono">
-                            {appt.clientPhone}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="font-medium">{appt.serviceName}</div>
-                          <div className="text-[11px] text-slate-500">
-                            {appt.durationMinutes} min
-                          </div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <div>{appt.professionalName || 'Qualquer disponível'}</div>
-                          <div className="text-[11px] text-slate-500">{appt.unitName || '—'}</div>
-                        </td>
-                        <td className="py-3 px-4">
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                              ORIGIN_META[appt.origin].className
-                            }`}
-                          >
-                            {ORIGIN_META[appt.origin].label}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4">
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
-                              STATUS_META[appt.status].badgeClass
-                            }`}
-                          >
-                            {STATUS_META[appt.status].label}
-                          </span>
-                        </td>
-                        <td
-                          className="py-3 px-4 text-right"
-                          onClick={(e) => e.stopPropagation()}
+                    filteredAppointments.map((appt) => {
+                      const confirmMeta = getConfirmationMeta(appt);
+                      return (
+                        <tr
+                          key={appt.id}
+                          className={`cursor-pointer transition-colors ${
+                            confirmMeta.isConfirmed
+                              ? 'bg-emerald-50/45 dark:bg-emerald-950/15 hover:bg-emerald-50/80 dark:hover:bg-emerald-950/30'
+                              : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
+                          }`}
+                          onClick={() => setSelectedAppt(appt)}
                         >
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(appt)}
-                            className="p-1.5 rounded-md text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
-                            title="Editar / Reagendar"
+                          <td
+                            className="py-3 px-4 font-mono"
+                            style={{ borderLeft: `3px solid ${appt.professionalColor}` }}
                           >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))
+                            <div className="font-semibold text-slate-900 dark:text-white">
+                              {formatDateBr(appt.date)}
+                            </div>
+                            <div className="text-[11px] text-indigo-600 dark:text-indigo-400">
+                              {appt.startTime} – {appt.endTime}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="font-semibold text-slate-900 dark:text-white">
+                              {appt.clientName}
+                            </div>
+                            <div className="text-[11px] text-slate-500 font-mono">
+                              {appt.clientPhone}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="font-medium">{appt.serviceName}</div>
+                            <div className="text-[11px] text-slate-500">
+                              {appt.durationMinutes} min
+                            </div>
+                          </td>
+                          <td className="py-3 px-4">
+                            <div>{appt.professionalName || 'Qualquer disponível'}</div>
+                            <div className="text-[11px] text-slate-500">{appt.unitName || '—'}</div>
+                          </td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                ORIGIN_META[appt.origin].className
+                              }`}
+                            >
+                              {ORIGIN_META[appt.origin].label}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4">
+                            <span
+                              title={confirmMeta.tooltip}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+                                STATUS_META[appt.status].badgeClass
+                              }`}
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${STATUS_META[appt.status].dotClass}`}
+                              />
+                              {confirmMeta.label}
+                            </span>
+                          </td>
+                          <td
+                            className="py-3 px-4 text-right"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(appt)}
+                              className="p-1.5 rounded-md text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
+                              title="Editar / Reagendar"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>

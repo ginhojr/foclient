@@ -190,6 +190,7 @@ export async function ensureTenantScheduleDefaults(tenantId: string): Promise<{
         allowAiCancel: true,
         requireCancelAdvanceMinutes: 60,
         reminderHoursBefore: [24, 2],
+        reminderMinutesBefore: [1440, 120],
         sendConfirmationWhatsapp: true,
         sendRescheduleWhatsapp: true,
         sendCancelWhatsapp: true,
