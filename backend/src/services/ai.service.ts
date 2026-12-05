@@ -132,6 +132,16 @@ function detectSegmentProfile(segment: string): 'clinic' | 'optics' | 'auto' | '
   return 'general';
 }
 
+const CATALOG_STOPWORDS = new Set([
+  'para', 'como', 'tudo', 'muito', 'mais', 'essa', 'esse', 'este', 'esta', 'isso',
+  'quero', 'queria', 'gostaria', 'saber', 'sobre', 'fazer', 'voces', 'qual', 'quais',
+  'onde', 'quando', 'quanto', 'pode', 'posso', 'tenho', 'estou', 'servicos', 'servico',
+  'horario', 'horarios', 'agenda', 'agendar', 'marcar', 'consulta', 'atendimento',
+  'informacao', 'informacoes', 'detalhes', 'detalhamento', 'valor', 'valores', 'preco',
+  'precos', 'tarde', 'noite', 'aqui', 'falar', 'conhecer', 'lista', 'listar', 'disponivel',
+  'disponiveis', 'opcoes', 'opcao', 'melhor', 'favor', 'gentileza', 'obrigado', 'obrigada',
+]);
+
 function matchTenantCatalog(params: {
   tokens: string[];
   services: ScheduleService[];
@@ -139,20 +149,22 @@ function matchTenantCatalog(params: {
   knowledgeBase: KnowledgeDoc[];
 }) {
   const { tokens, services, professionals, knowledgeBase } = params;
+  const meaningfulTokens = tokens.filter((t) => t.length > 3 && !CATALOG_STOPWORDS.has(t));
 
   const matchedService = services.find((svc) => {
+    const nameNorm = normalizeText(svc.name);
     const hay = normalizeText(`${svc.name} ${svc.description}`);
-    return tokens.some((t) => t.length > 3 && hay.includes(t));
+    return meaningfulTokens.some((t) => nameNorm.includes(t) || hay.includes(t));
   });
 
   const matchedProfessional = professionals.find((prof) => {
     const hay = normalizeText(`${prof.name} ${prof.specialty}`);
-    return tokens.some((t) => t.length > 3 && hay.includes(t));
+    return meaningfulTokens.some((t) => hay.includes(t));
   });
 
   const matchedDoc = knowledgeBase.find((doc) => {
     const hay = normalizeText(`${doc.title} ${doc.snippet}`);
-    return tokens.some((t) => t.length > 3 && hay.includes(t));
+    return meaningfulTokens.some((t) => hay.includes(t));
   });
 
   return { matchedService, matchedProfessional, matchedDoc };
@@ -262,7 +274,7 @@ export async function generateAgentReply(params: {
 
   const norm = normalizeText(cleanedUserMessage);
   const tokens = expandQueryTokens(norm);
-  const isScheduleMsg = isScheduleIntentMessage(params.userMessage, ctx);
+  let isScheduleMsg = isScheduleIntentMessage(params.userMessage, ctx);
   const isFrustrated =
     !isScheduleMsg && FRUSTRATION_KEYWORDS.some((kw) => norm.includes(kw));
   const wantsPix = PIX_KEYWORDS.some((kw) => norm.includes(kw));
@@ -394,8 +406,12 @@ export async function generateAgentReply(params: {
 
   // 0a. Handle confirmation of human handoff ("Sim" or "1" after AI offered human)
   if (ctx.awaiting === 'confirm_handoff') {
+    const hasResumeOption = Boolean(ctx.handoffHasResumeOption);
+
     if (isAffirmativeResponse(norm) || /^1\.?$/.test(norm)) {
       ctx.awaiting = 'none';
+      ctx.previousAwaiting = null;
+      ctx.handoffHasResumeOption = false;
       ctx.stage = 'handoff';
       return finalize({
         text: `Perfeito! Já estou chamando um atendente da equipe da ${tenantName} para falar com você agora mesmo.`,
@@ -404,8 +420,51 @@ export async function generateAgentReply(params: {
         provider: 'humanized-conversational-engine',
       });
     }
-    if (/^2\.?$/.test(norm) || asksServicesCatalog) {
+
+    if (
+      hasResumeOption &&
+      (/^2\.?$/.test(norm) ||
+        /\b(continuar|onde paramos|retomar|escolher data|escolher datas|ver horarios)\b/.test(norm))
+    ) {
+      ctx.awaiting =
+        ctx.previousAwaiting && ctx.previousAwaiting !== 'confirm_handoff'
+          ? ctx.previousAwaiting
+          : 'select_date_or_slot';
+      ctx.previousAwaiting = null;
+      ctx.handoffHasResumeOption = false;
+      const resumePrompt = ctx.pendingDate
+        ? `ver horários para ${ctx.pendingDate}`
+        : 'ver horários disponíveis';
+      const resumeResult = await handleAIScheduleTool({
+        tenantId: params.tenantId,
+        tenantName,
+        agentName: rawAgentName,
+        userMessage: resumePrompt,
+        ctx,
+        contactId: params.contactId,
+        contactName: params.contactName,
+        contactPhone: params.contactPhone,
+      });
+      if (resumeResult.handled && resumeResult.replyText) {
+        ctx.stage = 'scheduling';
+        return finalize({
+          text: resumeResult.replyText,
+          triggeredHandoff: Boolean(resumeResult.triggeredHandoff),
+          includedPixOffer: false,
+          scheduleAction: resumeResult.actionType,
+          appointmentId: resumeResult.appointmentId,
+          provider: 'schedule-tool',
+        });
+      }
+    }
+
+    if (
+      (hasResumeOption ? /^3\.?$/.test(norm) : /^2\.?$/.test(norm)) ||
+      asksServicesCatalog
+    ) {
       ctx.awaiting = 'none';
+      ctx.previousAwaiting = null;
+      ctx.handoffHasResumeOption = false;
       return finalize({
         text: buildServicesCatalogReply(),
         triggeredHandoff: false,
@@ -413,11 +472,19 @@ export async function generateAgentReply(params: {
         provider: 'humanized-conversational-engine',
       });
     }
-    ctx.awaiting = 'none';
+
+    // Restore previous awaiting state so direct replies like "dia 05" or "09:30" resume seamlessly
+    ctx.awaiting =
+      ctx.previousAwaiting && ctx.previousAwaiting !== 'confirm_handoff'
+        ? ctx.previousAwaiting
+        : 'none';
+    ctx.previousAwaiting = null;
+    ctx.handoffHasResumeOption = false;
+    isScheduleMsg = isScheduleIntentMessage(params.userMessage, ctx);
   }
 
-  // 0b. Handle numbered selection when awaiting service choice
-  if (ctx.awaiting === 'select_service') {
+  // 0b. Handle numbered selection when awaiting service choice (never hijack general catalog queries!)
+  if (ctx.awaiting === 'select_service' && !asksServicesCatalog) {
     const numMatch = norm.match(/^(\d{1,2})\.?$/);
     const pickedOpt = numMatch
       ? ctx.presentedOptions.find((o) => o.index === Number(numMatch[1]) && o.type === 'service')
@@ -823,12 +890,39 @@ export async function generateAgentReply(params: {
 
   // 4b. Audio message received WITHOUT transcription available vs. client asking if they can send audio
   if (norm.includes('audio de voz enviado pelo cliente')) {
+    const hasOngoingContext = Boolean(
+      ctx.pendingServiceId ||
+        ctx.pendingServiceName ||
+        ctx.pendingDate ||
+        ctx.pendingTime ||
+        ctx.presentedOptions.length > 0 ||
+        ctx.stage === 'scheduling'
+    );
+    ctx.previousAwaiting = ctx.awaiting ?? null;
     ctx.awaiting = 'confirm_handoff';
+
+    if (hasOngoingContext) {
+      ctx.handoffHasResumeOption = true;
+      const svcLabel = ctx.pendingServiceName ? ` (*${ctx.pendingServiceName}*)` : '';
+      return finalize({
+        text:
+          `Recebi o seu áudio, mas no momento não consegui transcrever o conteúdo automaticamente.\n\n` +
+          `Como já estávamos no seu atendimento${svcLabel}, você pode *enviar outro áudio* para tentar novamente, *escrever diretamente a data ou horário* que deseja (ex.: *"dia 05 às 10:00"*), ou escolher uma opção:\n\n` +
+          `1. Sim, falar com atendente humano\n` +
+          `2. Continuar agendamento de onde paramos (escolher datas e horários)\n` +
+          `3. Ver serviços disponíveis`,
+        triggeredHandoff: false,
+        includedPixOffer: false,
+        provider: 'humanized-conversational-engine',
+      });
+    }
+
+    ctx.handoffHasResumeOption = false;
     return finalize({
       text:
-        'Recebi o seu áudio! No momento a transcrição automática de áudio não está ativa neste canal, então não consegui ouvir o conteúdo. ' +
-        'Você pode me escrever em poucas palavras o que precisa? Se preferir, posso chamar um atendente humano para ouvir seu áudio agora:\n\n' +
-        '1. Sim, falar com atendente\n' +
+        'Recebi o seu áudio, mas no momento não consegui transcrever o conteúdo automaticamente. ' +
+        'Você pode *enviar outro áudio*, *escrever em poucas palavras* o que precisa ou escolher uma opção:\n\n' +
+        '1. Sim, falar com atendente humano\n' +
         '2. Ver serviços disponíveis',
       triggeredHandoff: false,
       includedPixOffer: false,
@@ -1081,6 +1175,7 @@ export async function generateAgentReply(params: {
 
   ctx.stage = 'discovery';
   ctx.awaiting = 'confirm_handoff';
+  ctx.handoffHasResumeOption = false;
 
   return finalize({
     text: fallbackReply,

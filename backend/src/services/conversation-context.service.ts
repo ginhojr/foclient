@@ -32,6 +32,8 @@ export interface ConversationAIContext {
   introduced: boolean;
   stage: ConversationStage;
   awaiting: AwaitingState;
+  previousAwaiting?: AwaitingState | null;
+  handoffHasResumeOption?: boolean;
   topic: string | null;
   forWhom: 'self' | 'other' | null;
   forWhomLabel: string | null;
@@ -54,6 +56,8 @@ const DEFAULT_CONTEXT: ConversationAIContext = {
   introduced: false,
   stage: 'greeting',
   awaiting: 'none',
+  previousAwaiting: null,
+  handoffHasResumeOption: false,
   topic: null,
   forWhom: null,
   forWhomLabel: null,

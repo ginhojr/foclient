@@ -272,6 +272,9 @@ export function isServicesCatalogQuestion(userMessage: string): boolean {
     /\b(quais|qual|que|lista|listar|ver|tem|fazem|outros|outro|mais)\b.*\b(servic\w*|servi\s*os|tratamento\w*|procedimento\w*|exame\w*|lente\w*|produto\w*|opcoes)\b/.test(
       norm
     ) ||
+    /\b(saber|conhecer|detalhes?|detalhamento|informac\w*|falar|explicar?|mostr\w*|passa\w*|enviar?|manda\w*|sobre)\b.*\b(servic\w*|servi\s*os|tratamentos|procedimentos|opcoes de servicos?)\b/.test(
+      norm
+    ) ||
     /\b(o que voces fazem|servicos disponiveis|servico disponivel|servicos disponivel|quais servicos|quais sao os servicos|quais sao o servicos|outros servicos)\b/.test(
       norm
     )
@@ -288,6 +291,26 @@ export function isBusinessHoursOrLocationQuestion(userMessage: string): boolean 
   );
 }
 
+export function isListMyAppointmentsIntent(normMsg: string): boolean {
+  return (
+    /\b(meus?\s+agendamentos?|minhas?\s+consultas?|meus?\s+horarios?|consulta\s+marcada|agendamento\s+marcado)\b/.test(
+      normMsg
+    ) ||
+    /\b(tenho|tem|possuo|existe)\b.*\b(alguma?|algum)?\s*(consulta|agendamento|horario|compromisso)\b/.test(
+      normMsg
+    ) ||
+    /\b(qual|quais|que)\b.*\b(dia|data|horario|hora)\b.*\b(minha|meu|da|do)\s+(consulta|agendamento|atendimento|compromisso)\b/.test(
+      normMsg
+    )
+  );
+}
+
+export function isCancelAppointmentIntent(normMsg: string): boolean {
+  return (
+    /\b(cancelar|desmarcar)\b/.test(normMsg) &&
+    !/\b(nao cancelar|nao quero cancelar|nao desmarcar)\b/.test(normMsg)
+  );
+}
 export function isScheduleIntentMessage(
   userMessage: string,
   ctx?: ConversationAIContext
@@ -310,7 +333,7 @@ export function isScheduleIntentMessage(
       isReserveIntent(norm) ||
       extractDateFromMessage(norm) !== null ||
       extractTimeFromMessage(norm) !== null ||
-      /^(?:opcao\s+)?\d{1,2}\.?$/.test(norm)
+      /^(?:(?:quero\s+a\s+|a\s+)?(?:opcao|numero|item)\s+)?\d{1,2}\.?$/.test(norm)
     ) {
       return true;
     }
@@ -349,6 +372,8 @@ export function isScheduleIntentMessage(
   ];
   return (
     keywords.some((kw) => norm.includes(kw)) ||
+    isListMyAppointmentsIntent(norm) ||
+    isCancelAppointmentIntent(norm) ||
     (extractDateFromMessage(norm) !== null &&
       (norm.includes('dispon') || norm.includes('tem') || norm.includes('livre') || norm.includes('dia')))
   );
@@ -390,6 +415,65 @@ async function fetchNextThreeAvailableDates(params: {
     }
   }
   return results;
+}
+
+export interface PresentedSlotResolution {
+  chosenOption?: PresentedOption;
+  ambiguous?: {
+    num: number;
+    optionByDay: PresentedOption;
+    optionByIndex: PresentedOption;
+  };
+}
+
+/**
+ * Resolves a numeric reply against presented slot options, detecting when a bare
+ * number (e.g. "3") collides between an option index (e.g. 3 -> 05/12) and a
+ * day of the month (e.g. dia 03 -> 03/12) in a date-selection prompt.
+ */
+export function resolvePresentedSlotOption(
+  normMsg: string,
+  ctx: ConversationAIContext
+): PresentedSlotResolution {
+  if (ctx.presentedOptions.length === 0) return {};
+
+  const explicitOptMatch = normMsg.match(
+    /^(?:(?:quero\s+a\s+|a\s+)?(?:opcao|numero|item)\s+)(\d{1,2})\.?$/
+  );
+  if (explicitOptMatch) {
+    const idx = Number(explicitOptMatch[1]);
+    return { chosenOption: ctx.presentedOptions.find((o) => o.index === idx) };
+  }
+
+  const bareNumMatch = normMsg.match(/^(\d{1,2})\.?$/);
+  if (!bareNumMatch) return {};
+
+  const num = Number(bareNumMatch[1]);
+  const optionByIndex = ctx.presentedOptions.find((o) => o.index === num);
+
+  const distinctDates = new Set(
+    ctx.presentedOptions.filter((o) => o.type === 'slot' && o.date).map((o) => o.date!)
+  );
+  const isDateSelectionPrompt =
+    ctx.awaiting === 'select_date_or_slot' &&
+    Boolean(ctx.pendingTime) &&
+    distinctDates.size > 1 &&
+    distinctDates.size === ctx.presentedOptions.length &&
+    ctx.presentedOptions.every((o) => o.type === 'slot' && Boolean(o.date) && o.time === ctx.pendingTime);
+
+  if (isDateSelectionPrompt && num >= 1 && num <= 31) {
+    const optionByDay = ctx.presentedOptions.find(
+      (o) => o.date && Number(o.date.split('-')[2]) === num
+    );
+    if (optionByIndex && optionByDay && optionByIndex.date !== optionByDay.date) {
+      return { ambiguous: { num, optionByDay, optionByIndex } };
+    }
+    if (!optionByIndex && optionByDay) {
+      return { chosenOption: optionByDay };
+    }
+  }
+
+  return { chosenOption: optionByIndex };
 }
 
 export async function handleAIScheduleTool(params: {
@@ -501,13 +585,41 @@ export async function handleAIScheduleTool(params: {
     ctx.pendingUnitId = matchedUnit.id;
   }
 
-  // Check if customer picked a numbered option ("10", "opção 3", "3.")
-  const numChoiceMatch = norm.match(/^(?:(?:quero\s+a\s+|a\s+)?opcao\s+)?(\d{1,2})\.?$/);
-  let chosenOption: PresentedOption | undefined;
-  if (numChoiceMatch && ctx.presentedOptions.length > 0) {
-    const idx = Number(numChoiceMatch[1]);
-    chosenOption = ctx.presentedOptions.find((o) => o.index === idx);
+  // Check if customer picked a numbered option ("10", "opção 3", "3.") or bare day ("3")
+  const slotResolution = resolvePresentedSlotOption(norm, ctx);
+  if (slotResolution.ambiguous) {
+    const { num, optionByDay, optionByIndex } = slotResolution.ambiguous;
+    const dayStr = String(num).padStart(2, '0');
+    const indexDayStr = String(Number(optionByIndex.date!.split('-')[2])).padStart(2, '0');
+    const timeLabel = ctx.pendingTime ?? optionByDay.time ?? '';
+    ctx.awaiting = 'select_date_or_slot';
+    ctx.presentedOptions = [
+      {
+        index: 1,
+        type: 'slot',
+        label: `${formatDateBrFromISO(optionByDay.date!)} às ${timeLabel}`,
+        date: optionByDay.date,
+        time: timeLabel,
+      },
+      {
+        index: 2,
+        type: 'slot',
+        label: `${formatDateBrFromISO(optionByIndex.date!)} às ${timeLabel}`,
+        date: optionByIndex.date,
+        time: timeLabel,
+      },
+    ];
+    return {
+      handled: true,
+      actionType: 'AWAITING_DATE_DISAMBIGUATION',
+      replyText:
+        `Só para confirmar: quando você respondeu *${num}*, você prefere o *dia ${dayStr}* (${formatWeekdayAndDateBr(optionByDay.date!)}) ou a *opção ${num}* (${formatWeekdayAndDateBr(optionByIndex.date!)}) às *${timeLabel}*?\n\n` +
+        `1. Dia *${formatDateBrFromISO(optionByDay.date!)}* às *${timeLabel}*\n` +
+        `2. Dia *${formatDateBrFromISO(optionByIndex.date!)}* às *${timeLabel}*\n\n` +
+        `Para não haver confusão, responda com a data (ex.: *"dia ${dayStr}"* ou *"dia ${indexDayStr}"*) ou com *"opção 1"* / *"opção 2"*.`,
+    };
   }
+  const chosenOption = slotResolution.chosenOption;
 
   let dateStr = chosenOption?.date ?? extractDateFromMessage(norm);
   let timeStr = chosenOption?.time ?? extractTimeFromMessage(norm);
@@ -518,26 +630,56 @@ export async function handleAIScheduleTool(params: {
   );
 
   // Safe disambiguation: if client gave ONLY a time (e.g. "08:30") when multiple dates were shown,
-  // DO NOT assume the first date — save pendingTime and ask ONLY which date!
+  // check REAL availability per date so we ONLY present dates where that exact time is actually free!
   if (!dateStr && timeStr && !chosenOption) {
     if (distinctPresentedDates.length > 1) {
-      ctx.pendingTime = timeStr;
-      ctx.awaiting = 'select_date_or_slot';
-      const datesList = distinctPresentedDates
-        .map((d, i) => `${i + 1}. ${formatWeekdayAndDateBr(d)} (${formatDateBrFromISO(d)})`)
-        .join('\n');
-      ctx.presentedOptions = distinctPresentedDates.map((d, i) => ({
-        index: i + 1,
-        type: 'slot',
-        label: `${formatDateBrFromISO(d)} às ${timeStr}`,
-        date: d,
-        time: timeStr!,
-      }));
-      return {
-        handled: true,
-        actionType: 'AWAITING_DATE_DISAMBIGUATION',
-        replyText: `Anotei o horário das *${timeStr}*! Para qual dessas datas você prefere?\n\n${datesList}\n\nPode responder com o número ou o dia.`,
-      };
+      const datesWithTime: string[] = [];
+      for (const candidateDate of distinctPresentedDates) {
+        const avail = await getAvailableSlots({
+          tenantId: params.tenantId,
+          date: candidateDate,
+          serviceId: matchedService?.id ?? null,
+          professionalId: matchedProfessional?.id ?? null,
+          unitId: matchedUnit?.id ?? null,
+        });
+        if (avail.isOpen && avail.slots.some((s) => s.label === timeStr)) {
+          datesWithTime.push(candidateDate);
+        }
+      }
+
+      if (datesWithTime.length === 0) {
+        ctx.pendingDate = null;
+        ctx.pendingTime = null;
+        ctx.awaiting = 'select_date_or_slot';
+        return {
+          handled: true,
+          actionType: 'CONFLICT_ALTERNATIVES',
+          replyText: `O horário das *${timeStr}* não está livre em nenhuma das datas listadas (${distinctPresentedDates.map(formatDateBrFromISO).join(', ')}). Qual outro horário ou data você prefere?`,
+        };
+      }
+
+      if (datesWithTime.length === 1) {
+        dateStr = datesWithTime[0];
+      } else {
+        ctx.pendingTime = timeStr;
+        ctx.awaiting = 'select_date_or_slot';
+        const datesList = datesWithTime
+          .map((d, i) => `${i + 1}. ${formatWeekdayAndDateBr(d)} (${formatDateBrFromISO(d)})`)
+          .join('\n');
+        const exampleDay = String(Number(datesWithTime[0].split('-')[2])).padStart(2, '0');
+        ctx.presentedOptions = datesWithTime.map((d, i) => ({
+          index: i + 1,
+          type: 'slot',
+          label: `${formatDateBrFromISO(d)} às ${timeStr}`,
+          date: d,
+          time: timeStr!,
+        }));
+        return {
+          handled: true,
+          actionType: 'AWAITING_DATE_DISAMBIGUATION',
+          replyText: `Anotei o horário das *${timeStr}*! Para qual dessas datas com esse horário livre você prefere?\n\n${datesList}\n\nPode responder com a data (ex.: *"dia ${exampleDay}"*) ou com *"opção 1"* / *"opção 2"*.`,
+        };
+      }
     } else if (ctx.pendingDate) {
       dateStr = ctx.pendingDate;
     }
@@ -657,14 +799,7 @@ export async function handleAIScheduleTool(params: {
     }
   }
 
-  const isCancel =
-    norm.includes('cancelar agendamento') ||
-    norm.includes('cancelar consulta') ||
-    norm.includes('cancelar horario') ||
-    norm.includes('cancelar meu') ||
-    norm.includes('cancelar compromisso') ||
-    (norm.includes('cancelar') &&
-      (norm.includes('agend') || norm.includes('horar') || norm.includes('consult')));
+  const isCancel = isCancelAppointmentIntent(norm);
 
   const isReschedule =
     norm.includes('reagendar') ||
@@ -673,12 +808,7 @@ export async function handleAIScheduleTool(params: {
     norm.includes('trocar horario') ||
     norm.includes('alterar horario');
 
-  const isListMyAppts =
-    norm.includes('meu agendamento') ||
-    norm.includes('meus agendamentos') ||
-    norm.includes('minha consulta') ||
-    norm.includes('meu horario') ||
-    norm.includes('consulta marcada');
+  const isListMyAppts = isListMyAppointmentsIntent(norm);
 
   // 1. LIST CLIENT APPOINTMENTS
   if (isListMyAppts && !isCancel && !isReschedule) {
@@ -689,6 +819,7 @@ export async function handleAIScheduleTool(params: {
       includeCancelled: false,
     });
     const upcoming = appts.filter((a) => new Date(a.startAt).getTime() >= Date.now() - 3600000);
+    const matchingDate = dateStr ? upcoming.filter((a) => a.date === dateStr) : upcoming;
 
     if (upcoming.length === 0) {
       ctx.awaiting = 'confirm_check_availability';
@@ -699,11 +830,29 @@ export async function handleAIScheduleTool(params: {
       };
     }
 
-    const lines = upcoming
-      .slice(0, 3)
+    if (dateStr && matchingDate.length === 0) {
+      const otherLines = upcoming
+        .slice(0, 5)
+        .map(
+          (a) =>
+            `• *${a.serviceName}* em *${formatDateBrFromISO(a.date)}* às *${a.startTime}*` +
+            (a.professionalName ? ` com ${a.professionalName}` : '') +
+            (a.unitName ? ` (${a.unitName})` : '')
+        )
+        .join('\n');
+      ctx.awaiting = 'none';
+      return {
+        handled: true,
+        actionType: 'APPOINTMENTS_LISTED',
+        replyText: `Para o dia *${formatDateBrFromISO(dateStr)}*, não encontrei nenhum agendamento ativo seu. Porém, você tem estes agendamentos futuros:\n${otherLines}\n\nSe quiser reagendar ou cancelar algum, é só me avisar!`,
+      };
+    }
+
+    const lines = (dateStr ? matchingDate : upcoming)
+      .slice(0, 5)
       .map(
         (a) =>
-          `• ${a.serviceName} em ${formatDateBrFromISO(a.date)} às ${a.startTime}` +
+          `• *${a.serviceName}* em *${formatDateBrFromISO(a.date)}* às *${a.startTime}*` +
           (a.professionalName ? ` com ${a.professionalName}` : '') +
           (a.unitName ? ` (${a.unitName})` : '')
       )
@@ -725,7 +874,25 @@ export async function handleAIScheduleTool(params: {
       clientPhone: !params.contactId ? params.contactPhone : undefined,
       includeCancelled: false,
     });
-    const active = appts.find((a) => new Date(a.startAt).getTime() >= Date.now() - 3600000);
+    const upcoming = appts.filter((a) => new Date(a.startAt).getTime() >= Date.now() - 3600000);
+    const active =
+      upcoming.find((a) => {
+        const svcOk =
+          !explicitService ||
+          a.serviceId === explicitService.id ||
+          normalizeText(a.serviceName).includes(normalizeText(explicitService.name));
+        const dateOk = !dateStr || a.date === dateStr;
+        const timeOk = !timeStr || a.startTime === timeStr;
+        return svcOk && dateOk && timeOk;
+      }) ??
+      (explicitService
+        ? upcoming.find(
+            (a) =>
+              a.serviceId === explicitService.id ||
+              normalizeText(a.serviceName).includes(normalizeText(explicitService.name))
+          )
+        : undefined) ??
+      upcoming[0];
 
     if (!active) {
       ctx.awaiting = 'none';
