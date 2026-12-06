@@ -49,7 +49,7 @@ import {
 import { formatBRL } from '../../utils/foclientLogic';
 
 type CalendarView = 'day' | 'week' | 'month' | 'list';
-type MainTab = 'calendar' | 'waitlist' | 'settings' | 'audit';
+type MainTab = 'calendar' | 'waitlist' | 'ai-actions' | 'settings' | 'audit';
 
 const STATUS_META: Record<
   AppointmentStatus,
@@ -663,6 +663,20 @@ export function ScheduleScreen() {
             {canManageConfig && (
               <button
                 type="button"
+                onClick={() => setMainTab('ai-actions')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                  mainTab === 'ai-actions'
+                    ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                <Bot className="w-3.5 h-3.5" />
+                Ações da IA
+              </button>
+            )}
+            {canManageConfig && (
+              <button
+                type="button"
                 onClick={() => setMainTab('settings')}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
                   mainTab === 'settings'
@@ -704,6 +718,330 @@ export function ScheduleScreen() {
       {/* ================================================================= */}
       {mainTab === 'waitlist' && (
         <WaitlistPanel services={services.map((s) => ({ id: s.id, name: s.name }))} />
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 1c: AI ACTIONS & PROACTIVE CONTROLS (Pilot Control Center)    */}
+      {/* ================================================================= */}
+      {mainTab === 'ai-actions' && config && canManageConfig && (
+        <div className="space-y-5">
+          <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-900/60 bg-gradient-to-r from-indigo-50/80 via-white to-violet-50/70 dark:from-indigo-950/40 dark:via-slate-900 dark:to-violet-950/30 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <Bot className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  Central de Ações da IA — Controle do Piloto da Conta
+                </h3>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-300 max-w-2xl">
+                Defina exatamente o que a IA tem autorização para executar de forma autônoma e
+                proativa na agenda de <strong>{activeTenant.name}</strong>. Todas as ações respeitam
+                o consentimento LGPD e ficam registradas na Auditoria.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={savingConfig}
+              onClick={handleSaveConfig}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold shadow-xs shrink-0"
+            >
+              <Save className="w-4 h-4" />
+              {savingConfig ? 'Salvando...' : 'Salvar Permissões da IA'}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {/* Column 1: Proactive Follow-ups & Retention */}
+            <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4 text-violet-500" />
+                    Ações Proativas & Follow-up
+                  </h4>
+                  <p className="text-[11px] text-slate-500">
+                    Disparos inteligentes no WhatsApp baseados no comparecimento e movimentação da agenda
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-3 text-xs">
+                {/* 1. Post-visit Feedback */}
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-2.5">
+                  <label className="flex items-start justify-between gap-3 cursor-pointer">
+                    <div className="space-y-0.5">
+                      <p className="font-semibold text-slate-900 dark:text-white">
+                        Pedido de Feedback Pós-Consulta
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Quando você marcar um agendamento como <strong>Concluído (Compareceu)</strong>,
+                        a IA envia uma mensagem educada perguntando como foi o atendimento.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(config.aiProactiveFeedback)}
+                      onChange={(e) =>
+                        setConfig({ ...config, aiProactiveFeedback: e.target.checked })
+                      }
+                      className="mt-1 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                    />
+                  </label>
+
+                  {config.aiProactiveFeedback && (
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-700/60">
+                      <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                        Aguardar após conclusão:
+                      </span>
+                      {[
+                        { min: 0, label: 'Imediato' },
+                        { min: 30, label: '30 min' },
+                        { min: 60, label: '1 hora' },
+                        { min: 120, label: '2 horas' },
+                        { min: 1440, label: '24 horas' },
+                      ].map((opt) => {
+                        const active = (config.aiProactiveFeedbackDelayMin ?? 60) === opt.min;
+                        return (
+                          <button
+                            key={opt.min}
+                            type="button"
+                            onClick={() =>
+                              setConfig({ ...config, aiProactiveFeedbackDelayMin: opt.min })
+                            }
+                            className={`px-2 py-0.5 rounded text-[11px] font-semibold border transition-colors ${
+                              active
+                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* 2. No-Show Recovery */}
+                <label className="flex items-start justify-between gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 cursor-pointer">
+                  <div className="space-y-0.5">
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      Recuperação Educada de Falta (Não Compareceu)
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Quando você marcar <strong>Não Compareceu</strong> na agenda, a IA entra em
+                      contato de forma gentil oferecendo reagendamento para não perder o cliente.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(config.aiProactiveNoShowRecovery)}
+                    onChange={(e) =>
+                      setConfig({ ...config, aiProactiveNoShowRecovery: e.target.checked })
+                    }
+                    className="mt-1 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                </label>
+
+                {/* 3. Cancellation Re-engagement */}
+                <label className="flex items-start justify-between gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 cursor-pointer">
+                  <div className="space-y-0.5">
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      Reengajamento Proativo em Cancelamentos
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Ao cancelar um compromisso, a IA oferece proativamente um novo horário ou
+                      entrada na fila de encaixe na própria mensagem de confirmação.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(config.aiProactiveCancelReengage)}
+                    onChange={(e) =>
+                      setConfig({ ...config, aiProactiveCancelReengage: e.target.checked })
+                    }
+                    className="mt-1 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                </label>
+
+                {/* 4. Waitlist Auto Offer */}
+                <label className="flex items-start justify-between gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 cursor-pointer">
+                  <div className="space-y-0.5">
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      Oferta Automática na Fila de Encaixes
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Quando um cliente cancela, a IA avisa automaticamente quem está na fila de
+                      espera oferecendo a vaga liberada.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={config.aiProactiveWaitlistOffer !== false}
+                    onChange={(e) =>
+                      setConfig({ ...config, aiProactiveWaitlistOffer: e.target.checked })
+                    }
+                    className="mt-1 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                </label>
+
+                {/* 5. Return Follow-up */}
+                <label className="flex items-start justify-between gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 cursor-pointer">
+                  <div className="space-y-0.5">
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      Follow-up de Retorno / Revisão Periódica
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Autoriza a IA a sugerir agendamento de retorno ou revisão preventiva após
+                      atendimentos concluídos.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(config.aiProactiveReturnReminder)}
+                    onChange={(e) =>
+                      setConfig({ ...config, aiProactiveReturnReminder: e.target.checked })
+                    }
+                    className="mt-1 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                </label>
+              </div>
+            </section>
+
+            {/* Column 2: Autonomous Permissions & WhatsApp Notifications */}
+            <div className="space-y-5">
+              <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+                <div className="border-b border-slate-100 dark:border-slate-800 pb-3">
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-emerald-500" />
+                    Permissões de Atendimento da IA
+                  </h4>
+                  <p className="text-[11px] text-slate-500">
+                    Controle o que a IA pode executar diretamente na agenda durante o atendimento
+                  </p>
+                </div>
+
+                <div className="space-y-3 text-xs">
+                  <label className="flex items-start justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 cursor-pointer">
+                    <div>
+                      <p className="font-semibold text-slate-900 dark:text-white">
+                        Permitir IA criar agendamentos
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        A IA consulta disponibilidade real e grava a reserva após confirmação do cliente.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={config.allowAiBooking}
+                      onChange={(e) => setConfig({ ...config, allowAiBooking: e.target.checked })}
+                      className="mt-1 h-4 w-4 rounded border-slate-300 text-indigo-600"
+                    />
+                  </label>
+
+                  <label className="flex items-start justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 cursor-pointer">
+                    <div>
+                      <p className="font-semibold text-slate-900 dark:text-white">
+                        Permitir IA reagendar compromissos
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Cliente pode pedir troca de data ou horário diretamente pelo WhatsApp.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={config.allowAiReschedule}
+                      onChange={(e) =>
+                        setConfig({ ...config, allowAiReschedule: e.target.checked })
+                      }
+                      className="mt-1 h-4 w-4 rounded border-slate-300 text-indigo-600"
+                    />
+                  </label>
+
+                  <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-2">
+                    <label className="flex items-start justify-between gap-3 cursor-pointer">
+                      <div>
+                        <p className="font-semibold text-slate-900 dark:text-white">
+                          Permitir IA cancelar compromissos
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Se desligado, pedidos de cancelamento são transferidos para a equipe humana.
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={config.allowAiCancel}
+                        onChange={(e) => setConfig({ ...config, allowAiCancel: e.target.checked })}
+                        className="mt-1 h-4 w-4 rounded border-slate-300 text-indigo-600"
+                      />
+                    </label>
+                    {config.allowAiCancel && (
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-700/60">
+                        <span className="text-[11px] text-slate-500">
+                          Antecedência mínima para cancelamento automático (min):
+                        </span>
+                        <input
+                          type="number"
+                          min={0}
+                          value={config.requireCancelAdvanceMinutes}
+                          onChange={(e) =>
+                            setConfig({
+                              ...config,
+                              requireCancelAdvanceMinutes: Number(e.target.value),
+                            })
+                          }
+                          className="w-20 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-right"
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </section>
+
+              <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3 text-xs">
+                <div className="border-b border-slate-100 dark:border-slate-800 pb-3">
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <Bell className="w-4 h-4 text-amber-500" />
+                    Avisos Automáticos no WhatsApp
+                  </h4>
+                </div>
+                <label className="flex items-center justify-between gap-3 py-1 cursor-pointer">
+                  <span>Enviar confirmação automática ao agendar</span>
+                  <input
+                    type="checkbox"
+                    checked={config.sendConfirmationWhatsapp}
+                    onChange={(e) =>
+                      setConfig({ ...config, sendConfirmationWhatsapp: e.target.checked })
+                    }
+                    className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-3 py-1 cursor-pointer">
+                  <span>Enviar aviso automático ao reagendar</span>
+                  <input
+                    type="checkbox"
+                    checked={config.sendRescheduleWhatsapp}
+                    onChange={(e) =>
+                      setConfig({ ...config, sendRescheduleWhatsapp: e.target.checked })
+                    }
+                    className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-3 py-1 cursor-pointer">
+                  <span>Enviar aviso automático ao cancelar</span>
+                  <input
+                    type="checkbox"
+                    checked={config.sendCancelWhatsapp}
+                    onChange={(e) =>
+                      setConfig({ ...config, sendCancelWhatsapp: e.target.checked })
+                    }
+                    className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                  />
+                </label>
+              </section>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* ================================================================= */}
@@ -2467,27 +2805,45 @@ export function ScheduleScreen() {
               </div>
             )}
 
-            {/* Quick Status Switch */}
+            {/* Quick Status Switch (Attendance & Proactive AI triggers) */}
             <div className="space-y-1.5">
-              <span className="text-[11px] font-semibold text-slate-500">Alterar Status:</span>
+              <span className="text-[11px] font-semibold text-slate-500">
+                Registrar Comparecimento / Status:
+              </span>
               <div className="flex flex-wrap gap-1.5">
                 {(['CONFIRMED', 'IN_PROGRESS', 'COMPLETED', 'NO_SHOW'] as AppointmentStatus[]).map(
-                  (st) => (
-                    <button
-                      key={st}
-                      type="button"
-                      onClick={() => handleQuickStatus(selectedAppt, st)}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
-                        selectedAppt.status === st
-                          ? STATUS_META[st].badgeClass
-                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      {STATUS_META[st].label}
-                    </button>
-                  )
+                  (st) => {
+                    const customLabel =
+                      st === 'COMPLETED'
+                        ? 'Compareceu (Concluído)'
+                        : st === 'NO_SHOW'
+                          ? 'Não Compareceu (Falta)'
+                          : STATUS_META[st].label;
+                    return (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => handleQuickStatus(selectedAppt, st)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                          selectedAppt.status === st
+                            ? STATUS_META[st].badgeClass
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {customLabel}
+                      </button>
+                    );
+                  }
                 )}
               </div>
+              {(config?.aiProactiveFeedback || config?.aiProactiveNoShowRecovery) && (
+                <p className="text-[11px] text-indigo-600 dark:text-indigo-400">
+                  {config?.aiProactiveFeedback &&
+                    '• Marcar Compareceu aciona pedido de feedback pela IA. '}
+                  {config?.aiProactiveNoShowRecovery &&
+                    '• Marcar Não Compareceu aciona convite educado de reagendamento pela IA.'}
+                </p>
+              )}
             </div>
 
             {/* Action Buttons */}

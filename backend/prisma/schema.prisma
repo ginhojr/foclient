@@ -1,5 +1,6 @@
 generator client {
-  provider = "prisma-client-js"
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "debian-openssl-3.0.x", "windows"]
 }
 
 datasource db {
@@ -112,6 +113,8 @@ enum AppointmentNotificationType {
   RESCHEDULE
   CANCELLATION
   UPDATE
+  FEEDBACK
+  NO_SHOW_RECOVERY
 }
 
 enum AppointmentNotificationStatus {
@@ -420,6 +423,12 @@ model ScheduleConfig {
   sendConfirmationWhatsapp    Boolean  @default(true) @map("send_confirmation_whatsapp")
   sendRescheduleWhatsapp      Boolean  @default(true) @map("send_reschedule_whatsapp")
   sendCancelWhatsapp          Boolean  @default(true) @map("send_cancel_whatsapp")
+  aiProactiveFeedback         Boolean  @default(false) @map("ai_proactive_feedback")
+  aiProactiveFeedbackDelayMin Int      @default(60) @map("ai_proactive_feedback_delay_min")
+  aiProactiveNoShowRecovery   Boolean  @default(false) @map("ai_proactive_no_show_recovery")
+  aiProactiveCancelReengage   Boolean  @default(false) @map("ai_proactive_cancel_reengage")
+  aiProactiveWaitlistOffer    Boolean  @default(true) @map("ai_proactive_waitlist_offer")
+  aiProactiveReturnReminder   Boolean  @default(false) @map("ai_proactive_return_reminder")
   createdAt                   DateTime @default(now()) @map("created_at")
   updatedAt                   DateTime @updatedAt @map("updated_at")
 

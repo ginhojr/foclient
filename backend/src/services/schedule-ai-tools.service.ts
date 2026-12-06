@@ -285,7 +285,7 @@ export function isBusinessHoursOrLocationQuestion(userMessage: string): boolean 
   const norm = normalizeText(userMessage);
   return (
     /\b(horario|horarios)\s+(de\s+)?(atendimento|funcionamento|abertura|fechamento)\b/.test(norm) ||
-    /\b(que horas abre|que horas fecha|quais dias.*(abert|atua|funcion)|dias de funcionamento|dias e horarios de funcionamento|funciona sabado|abre sabado|abre domingo|onde fica|qual o endereco|quais unidades|endereco da clinica)\b/.test(
+    /\b(que horas\s+(?:que\s+)?abre|que horas\s+(?:que\s+)?fecha|quais dias.*(abert|atua|funcion)|dias de funcionamento|dias e horarios de funcionamento|funciona sabado|abre sabado|abre domingo|onde fica|qual o endereco|quais unidades|endereco da clinica)\b/.test(
       norm
     )
   );
@@ -296,13 +296,27 @@ export function isListMyAppointmentsIntent(normMsg: string): boolean {
     /\b(meus?\s+agendamentos?|minhas?\s+consultas?|meus?\s+horarios?|consulta\s+marcada|agendamento\s+marcado)\b/.test(
       normMsg
     ) ||
-    /\b(tenho|tem|possuo|existe)\b.*\b(alguma?|algum)?\s*(consulta|agendamento|horario|compromisso)\b/.test(
+    /\b(eu\s+)?(tenho|possuo)\s+(alguma?|algum|um|uma)?\s*(consulta|agendamento|horario|compromisso)\b/.test(
+      normMsg
+    ) ||
+    /\b(tem|existe)\s+(alguma?|algum)?\s*(consulta|agendamento|horario)\s+(marcada?|agendada?|meu|minha|pra\s+mim|para\s+mim)\b/.test(
       normMsg
     ) ||
     /\b(qual|quais|que)\b.*\b(dia|data|horario|hora)\b.*\b(minha|meu|da|do)\s+(consulta|agendamento|atendimento|compromisso)\b/.test(
       normMsg
     )
   );
+}
+
+export function isVagueOrGeneralTriageRequest(normMsg: string): boolean {
+  return /\b(nao\s+sei|nao\s+tenho\s+certeza|qualquer\s+um|tanto\s+faz|estou\s+com\s+dor|to\s+com\s+dor|com\s+dor|dor\s+no\s+dente|dor\s+de\s+dente|sentindo\s+dor|doendo|inchado|incomodo|incomodando|sangrando|sensibilidade|triagem|servico\s+geral|consulta\s+geral|avaliacao\s+geral|avaliacao\s+inicial|consulta\s+inicial|clinica\s+geral|algo\s+geral|nao\s+sei\s+qual|primeira\s+avaliacao|rotina)\b/.test(
+    normMsg
+  );
+}
+
+export function extractMentionedDoctorName(normMsg: string): string | null {
+  const m = normMsg.match(/\b(?:dr|dra|doutor|doutora)\.?\s+([a-z]{3,20})\b/);
+  return m ? m[1] : null;
 }
 
 export function isCancelAppointmentIntent(normMsg: string): boolean {
@@ -499,11 +513,27 @@ export async function handleAIScheduleTool(params: {
     name: params.agentName,
   };
 
-  // Match service by best score (prioritizing Consulta / Avaliação Clínica Geral for general/initial/pain complaints!)
+  // Stopwords that must NEVER trigger an explicit service match on their own
+  const SERVICE_MATCH_STOPWORDS = new Set([
+    'consulta',
+    'avaliacao',
+    'clinica',
+    'geral',
+    'dentaria',
+    'dentario',
+    'completa',
+    'completo',
+    'para',
+    'com',
+    'sobre',
+  ]);
+
+  // Match service by best score — ONLY when customer actually mentioned a service!
   const wantsGeneralOrInitial =
-    /\b(consulta geral|avaliacao geral|avaliacao inicial|consulta inicial|clinica geral|dor no dente|dor de dente|sentindo dor|triagem|rotina)\b/.test(
+    isVagueOrGeneralTriageRequest(norm) &&
+    !/\b(3d|digital|lente|lentes|clareamento|implante|aparelho|invisalign|siso|extracao|limpeza|profilaxia|restauracao|protese)\b/.test(
       norm
-    ) && !/\b(3d|digital|lente|clareamento|implante|aparelho|siso|extracao)\b/.test(norm);
+    );
 
   let explicitService: (typeof services)[number] | undefined;
   let bestSvcScore = 0;
@@ -512,12 +542,14 @@ export async function handleAIScheduleTool(params: {
     const sNorm = normalizeText(s.name);
     let score = 0;
     if (norm.includes(sNorm)) score += 20;
-    if (wantsGeneralOrInitial && (sNorm.includes('geral') || sNorm.includes('clinica geral'))) {
+    if (wantsGeneralOrInitial && (sNorm.includes('geral') || sNorm.includes('triagem'))) {
       score += 15;
     }
-    const tokens = sNorm.split(/[\s/]+/).filter((t) => t.length > 3);
+    const tokens = sNorm
+      .split(/[\s/]+/)
+      .filter((t) => t.length > 3 && !SERVICE_MATCH_STOPWORDS.has(t));
     for (const t of tokens) {
-      if (norm.includes(t)) score += 3;
+      if (norm.includes(t)) score += 5;
     }
     if (score > bestSvcScore) {
       bestSvcScore = score;
@@ -528,27 +560,199 @@ export async function handleAIScheduleTool(params: {
   const pendingService = ctx.pendingServiceId
     ? services.find((s) => s.id === ctx.pendingServiceId)
     : undefined;
-  const generalFallback = services.find((s) => normalizeText(s.name).includes('geral'));
-  const matchedService =
-    explicitService ?? pendingService ?? generalFallback ?? services[0] ?? null;
+  const generalFallback =
+    services.find((s) => {
+      const n = normalizeText(s.name);
+      return n.includes('geral') || n.includes('triagem');
+    }) ?? services[0];
+
+  // Check if customer explicitly mentioned a professional name (existing OR non-existent!)
+  const findProfByName = (list: typeof professionals) =>
+    list.find((p) => {
+      const pNorm = normalizeText(p.name);
+      const tokens = pNorm
+        .replace(/\b(dr|dra|doutor|doutora)\.?\b/g, '')
+        .trim()
+        .split(/\s+/)
+        .filter((t) => t.length > 2);
+      return tokens.some((t) => norm.includes(t));
+    });
+
+  const explicitProfInAll = findProfByName(professionals);
+  const mentionedDoctorWord = extractMentionedDoctorName(norm);
+  const mentionedUnknownDoctor =
+    Boolean(mentionedDoctorWord) && !explicitProfInAll ? mentionedDoctorWord : null;
+
+  // Detect intents BEFORE requiring service (list / cancel / reschedule do NOT need a new service!)
+  const rawIsCancel = isCancelAppointmentIntent(norm);
+  const hasNewScheduleTargetInSameMsg =
+    /\b(marcar|agendar|trocar|mudar|reagendar|remarcar)\b/.test(norm) ||
+    (extractDateFromMessage(norm) !== null && extractTimeFromMessage(norm) !== null);
+  const isCancel = rawIsCancel && !hasNewScheduleTargetInSameMsg;
+
+  const isReschedule =
+    (rawIsCancel && hasNewScheduleTargetInSameMsg) ||
+    norm.includes('reagendar') ||
+    norm.includes('remarcar') ||
+    norm.includes('mudar horario') ||
+    norm.includes('mudar de horario') ||
+    norm.includes('trocar horario') ||
+    norm.includes('trocar de horario') ||
+    norm.includes('alterar horario') ||
+    norm.includes('alterar de horario');
+
+  const isListMyAppts = isListMyAppointmentsIntent(norm);
+
+  // If customer asked for a doctor/professional who does NOT exist in this tenant, tell them clearly!
+  if (mentionedUnknownDoctor && !isCancel && !isListMyAppts) {
+    const capName =
+      mentionedUnknownDoctor.charAt(0).toUpperCase() + mentionedUnknownDoctor.slice(1);
+    const profList = professionals
+      .map((p) => `• *${p.name}* (${p.specialty})`)
+      .join('\n');
+    ctx.awaiting = 'none';
+    return {
+      handled: true,
+      actionType: 'AVAILABILITY_CHECKED',
+      replyText:
+        `Não encontrei *Dr(a). ${capName}* na nossa equipe cadastrada aqui da ${params.tenantName}.\n\n` +
+        `Nossos profissionais disponíveis são:\n${profList}\n\n` +
+        `Com qual deles você prefere agendar — e qual procedimento gostaria de fazer?`,
+    };
+  }
+
+  // Track if we auto-routed to general triage due to vague/pain request (so we explain transparently!)
+  let triageFallbackNotice = '';
+  let matchedService: (typeof services)[number] | null = explicitService ?? pendingService ?? null;
+
+  if (!matchedService && !isCancel && !isReschedule && !isListMyAppts) {
+    if (wantsGeneralOrInitial && generalFallback) {
+      matchedService = generalFallback;
+      triageFallbackNotice =
+        `Como você não direcionou para um serviço específico, vou te direcionar para o nosso serviço geral (*${generalFallback.name}* — consulta de triagem inicial).\n\n`;
+    } else if (services.length > 0) {
+      // NEVER silently assume a service when the customer hasn't told us yet!
+      // Preserve any date/time/professional they already mentioned so they don't repeat it.
+      const preDate = extractDateFromMessage(norm);
+      const preTime = extractTimeFromMessage(norm);
+      if (preDate) ctx.pendingDate = preDate;
+      if (preTime) ctx.pendingTime = preTime;
+      if (explicitProfInAll) {
+        ctx.pendingProfessionalId = explicitProfInAll.id;
+        if (explicitProfInAll.unitId) ctx.pendingUnitId = explicitProfInAll.unitId;
+      }
+
+      const eligibleServices = explicitProfInAll && explicitProfInAll.serviceIds?.length
+        ? services.filter((s) => explicitProfInAll.serviceIds.includes(s.id))
+        : services;
+      const listToShow = eligibleServices.length > 0 ? eligibleServices : services;
+
+      const opts: PresentedOption[] = listToShow.map((s, idx) => ({
+        index: idx + 1,
+        type: 'service',
+        label: s.name,
+        serviceId: s.id,
+        serviceName: s.name,
+      }));
+      if (generalFallback) {
+        opts.push({
+          index: listToShow.length + 1,
+          type: 'service',
+          label: 'Não sei / Estou com dor (Consulta Geral de Triagem)',
+          serviceId: generalFallback.id,
+          serviceName: generalFallback.name,
+          value: '__triage__',
+        });
+      }
+
+      ctx.presentedOptions = opts;
+      ctx.awaiting = 'select_service';
+
+      const svcLines = listToShow
+        .map((s, idx) => {
+          const priceStr = s.requiresInPersonQuote
+            ? 'Orçamento presencial'
+            : s.price > 0
+              ? `R$ ${s.price.toFixed(2).replace('.', ',')}`
+              : 'Consulte';
+          return `${idx + 1}. *${s.name}* (${s.durationMinutes} min · ${priceStr})`;
+        })
+        .join('\n');
+      const triageLine = generalFallback
+        ? `\n${listToShow.length + 1}. *Não sei / Estou com dor* (direcionar para *${generalFallback.name}*)`
+        : '';
+      const keptContextHint =
+        preDate || preTime || explicitProfInAll
+          ? `Anotei ${[
+              explicitProfInAll ? `sua preferência por *${explicitProfInAll.name}*` : '',
+              preDate ? `o dia *${formatDateBrFromISO(preDate)}*` : '',
+              preTime ? `às *${preTime}*` : '',
+            ]
+              .filter(Boolean)
+              .join(' ')}. `
+          : '';
+
+      return {
+        handled: true,
+        actionType: 'AWAITING_TIME_CHOICE',
+        replyText:
+          `${keptContextHint}Antes de consultar os horários na agenda, qual serviço ou procedimento você gostaria de agendar?\n\n` +
+          `${svcLines}${triageLine}\n\n` +
+          `Pode responder com o *número* ou o *nome do serviço* (se não souber ou estiver com dor, é só me dizer que eu te encaminho para a consulta geral de triagem!).`,
+      };
+    }
+  }
 
   // Match compatible professional (respecting professional.serviceIds compatibility!)
   const compatibleProfessionals = matchedService
     ? professionals.filter(
-        (p) => !p.serviceIds || p.serviceIds.length === 0 || p.serviceIds.includes(matchedService.id)
+        (p) => !p.serviceIds || p.serviceIds.length === 0 || p.serviceIds.includes(matchedService!.id)
       )
     : professionals;
   const eligibleProfs = compatibleProfessionals.length > 0 ? compatibleProfessionals : professionals;
 
-  const explicitProf = eligibleProfs.find((p) => {
-    const pNorm = normalizeText(p.name);
-    const tokens = pNorm
-      .replace(/\b(dr|dra)\.?\b/g, '')
-      .trim()
-      .split(/\s+/)
-      .filter((t) => t.length > 2);
-    return tokens.some((t) => norm.includes(t));
-  });
+  // If customer explicitly asked for a real professional who does NOT perform matchedService,
+  // NEVER silently override them with another doctor! Explain clearly and let them choose.
+  if (
+    explicitProfInAll &&
+    matchedService &&
+    !eligibleProfs.some((p) => p.id === explicitProfInAll.id) &&
+    !isCancel &&
+    !isListMyAppts
+  ) {
+    const profServices = services.filter(
+      (s) => !explicitProfInAll.serviceIds?.length || explicitProfInAll.serviceIds.includes(s.id)
+    );
+    const profOpts: PresentedOption[] = profServices.map((s, idx) => ({
+      index: idx + 1,
+      type: 'service',
+      label: s.name,
+      serviceId: s.id,
+      serviceName: s.name,
+    }));
+    const preDate = extractDateFromMessage(norm);
+    const preTime = extractTimeFromMessage(norm);
+    if (preDate) ctx.pendingDate = preDate;
+    if (preTime) ctx.pendingTime = preTime;
+    ctx.pendingProfessionalId = explicitProfInAll.id;
+    if (explicitProfInAll.unitId) ctx.pendingUnitId = explicitProfInAll.unitId;
+    ctx.presentedOptions = profOpts;
+    ctx.awaiting = 'select_service';
+
+    const compatibleDoc = eligibleProfs[0];
+    const svcList = profServices.map((s, idx) => `${idx + 1}. *${s.name}*`).join('\n');
+    return {
+      handled: true,
+      actionType: 'AWAITING_TIME_CHOICE',
+      replyText:
+        `O(a) *${explicitProfInAll.name}* não realiza o procedimento *${matchedService.name}*` +
+        (compatibleDoc ? ` (esse procedimento é feito por *${compatibleDoc.name}*)` : '') +
+        `.\n\nCom *${explicitProfInAll.name}*, podemos agendar:\n${svcList}\n\n` +
+        `Qual número você prefere agendar com *${explicitProfInAll.name}*, ou prefere manter *${matchedService.name}*${compatibleDoc ? ` com *${compatibleDoc.name}*` : ''}?`,
+    };
+  }
+
+  const explicitProf = findProfByName(eligibleProfs);
   const pendingProf = ctx.pendingProfessionalId
     ? eligibleProfs.find((p) => p.id === ctx.pendingProfessionalId)
     : undefined;
@@ -799,16 +1003,7 @@ export async function handleAIScheduleTool(params: {
     }
   }
 
-  const isCancel = isCancelAppointmentIntent(norm);
-
-  const isReschedule =
-    norm.includes('reagendar') ||
-    norm.includes('remarcar') ||
-    norm.includes('mudar horario') ||
-    norm.includes('trocar horario') ||
-    norm.includes('alterar horario');
-
-  const isListMyAppts = isListMyAppointmentsIntent(norm);
+  // Intents isCancel, isReschedule and isListMyAppts were already computed above.
 
   // 1. LIST CLIENT APPOINTMENTS
   if (isListMyAppts && !isCancel && !isReschedule) {
@@ -1098,7 +1293,7 @@ export async function handleAIScheduleTool(params: {
       handled: true,
       actionType: 'AWAITING_BOOKING_CONFIRMATION',
       replyText:
-        `Perfeito! Antes de finalizar, confira os dados do seu agendamento:\n\n` +
+        `${triageFallbackNotice}Perfeito! Antes de finalizar, confira os dados do seu agendamento:\n\n` +
         `👤 Cliente: *${params.contactName || 'Você'}*\n` +
         `📌 Serviço: *${matchedService?.name ?? 'Atendimento'}* (${matchedService?.durationMinutes ?? 45} min)\n` +
         `📅 Data: *${formatWeekdayAndDateBr(dateStr)}*\n` +
@@ -1204,7 +1399,7 @@ export async function handleAIScheduleTool(params: {
       handled: true,
       actionType: 'AVAILABILITY_CHECKED',
       replyText:
-        `Sim! Para *${matchedService?.name ?? 'Atendimento'}* (${avail.durationMinutes} min)` +
+        `${triageFallbackNotice}Sim! Para *${matchedService?.name ?? 'Atendimento'}* (${avail.durationMinutes} min)` +
         (matchedProfessional ? ` com *${matchedProfessional.name}*` : '') +
         (matchedUnit ? ` (${matchedUnit.name})` : '') +
         ` em *${formatWeekdayAndDateBr(dateStr)}*, temos estes horários livres:\n\n${slotLines}\n\nQual número ou horário você prefere?`,
@@ -1261,7 +1456,7 @@ export async function handleAIScheduleTool(params: {
     handled: true,
     actionType: 'AVAILABILITY_CHECKED',
     replyText:
-      `Encontrei estas opções livres para *${matchedService?.name ?? 'Atendimento'}*` +
+      `${triageFallbackNotice}Encontrei estas opções livres para *${matchedService?.name ?? 'Atendimento'}*` +
       (matchedProfessional ? ` com *${matchedProfessional.name}*` : '') +
       (matchedUnit ? ` (${matchedUnit.name})` : '') +
       `:\n\n${blocks.join('\n\n')}\n\nQual número funciona melhor para você? (Ou pode me dizer outra data específica, como "dia 10"!)`,

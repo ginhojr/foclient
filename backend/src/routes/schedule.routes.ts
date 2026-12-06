@@ -112,6 +112,12 @@ const configUpdateSchema = z.object({
   sendConfirmationWhatsapp: z.boolean().optional(),
   sendRescheduleWhatsapp: z.boolean().optional(),
   sendCancelWhatsapp: z.boolean().optional(),
+  aiProactiveFeedback: z.boolean().optional(),
+  aiProactiveFeedbackDelayMin: z.coerce.number().int().min(0).max(1440).optional(),
+  aiProactiveNoShowRecovery: z.boolean().optional(),
+  aiProactiveCancelReengage: z.boolean().optional(),
+  aiProactiveWaitlistOffer: z.boolean().optional(),
+  aiProactiveReturnReminder: z.boolean().optional(),
 });
 
 const unitSchema = z.object({

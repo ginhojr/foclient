@@ -10,6 +10,7 @@ import {
   Send,
   ShieldCheck,
   Trash2,
+  Truck,
   XCircle,
 } from 'lucide-react';
 import { useFoclient } from '../../context/FoclientContext';
@@ -62,6 +63,7 @@ interface SupplierApprovalItem {
 
 export function OpticsScreen() {
   const { activeTenant } = useFoclient();
+  const isOpticsTenant = /otic|ótic/i.test(activeTenant.segment || '');
   const [tab, setTab] = useState<'approvals' | 'pipeline' | 'suppliers'>('approvals');
   const [loading, setLoading] = useState(false);
   const [stages, setStages] = useState<StageMeta[]>([]);
@@ -198,11 +200,13 @@ export function OpticsScreen() {
       <div className="flex flex-wrap items-center justify-between gap-4 bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800">
         <div className="flex items-center gap-3">
           <div className="p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400">
-            <Glasses className="w-6 h-6" />
+            {isOpticsTenant ? <Glasses className="w-6 h-6" /> : <Truck className="w-6 h-6" />}
           </div>
           <div>
             <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
-              Módulo Ótica, Fornecedores &amp; Aprovação Humana
+              {isOpticsTenant
+                ? 'Módulo Ótica, Fornecedores & Aprovação Humana'
+                : 'Fornecedores, Pedidos & Aprovação Humana'}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Nenhum pedido é enviado ao fornecedor sem aprovação explícita na Central de Aprovação.

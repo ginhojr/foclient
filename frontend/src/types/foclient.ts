@@ -46,6 +46,12 @@ export interface ScheduleConfig {
   sendConfirmationWhatsapp: boolean;
   sendRescheduleWhatsapp: boolean;
   sendCancelWhatsapp: boolean;
+  aiProactiveFeedback?: boolean;
+  aiProactiveFeedbackDelayMin?: number;
+  aiProactiveNoShowRecovery?: boolean;
+  aiProactiveCancelReengage?: boolean;
+  aiProactiveWaitlistOffer?: boolean;
+  aiProactiveReturnReminder?: boolean;
 }
 
 export interface ScheduleUnit {
@@ -143,7 +149,14 @@ export interface AppointmentAuditRecord {
 export interface AppointmentNotificationRecord {
   id: string;
   appointmentId: string;
-  type: 'CONFIRMATION' | 'REMINDER' | 'RESCHEDULE' | 'CANCELLATION' | 'UPDATE';
+  type:
+    | 'CONFIRMATION'
+    | 'REMINDER'
+    | 'RESCHEDULE'
+    | 'CANCELLATION'
+    | 'UPDATE'
+    | 'FEEDBACK'
+    | 'NO_SHOW_RECOVERY';
   reminderOffsetHours: number | null;
   reminderOffsetMinutes?: number | null;
   scheduledFor: string;

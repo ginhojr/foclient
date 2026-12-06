@@ -18,6 +18,7 @@ import { whatsAppManager } from '../providers/whatsapp/WhatsAppManager';
 import {
   scheduleAppointmentReminders,
   triggerImmediateAppointmentNotification,
+  triggerProactivePostStatusNotification,
 } from './schedule-notifications.service';
 
 export interface DayHoursConfig {
@@ -1214,6 +1215,19 @@ export async function updateAppointment(params: {
     ]);
   }
 
+  if (
+    params.status &&
+    params.status !== existing.status &&
+    (params.status === 'COMPLETED' || params.status === 'NO_SHOW')
+  ) {
+    await triggerProactivePostStatusNotification({
+      tenantId: params.tenantId,
+      appointment: updated,
+      newStatus: params.status,
+      config,
+    }).catch(() => {});
+  }
+
   const dto = serializeAppointment(updated);
   emitToTenant(params.tenantId, 'schedule:updated', {
     tenantId: params.tenantId,
@@ -1308,18 +1322,20 @@ export async function cancelAppointment(params: {
       appointment: updated,
       config,
     }),
-    import('./waitlist.service').then(({ offerCancelledSlotToWaitlist }) =>
-      offerCancelledSlotToWaitlist({
-        tenantId: params.tenantId,
-        sourceAppointmentId: updated.id,
-        slotStartAt: updated.startAt,
-        slotEndAt: updated.endAt,
-        serviceId: updated.serviceId,
-        serviceName: updated.serviceName,
-        professionalId: updated.professionalId,
-        unitId: updated.unitId,
-      })
-    ),
+    config.aiProactiveWaitlistOffer !== false
+      ? import('./waitlist.service').then(({ offerCancelledSlotToWaitlist }) =>
+          offerCancelledSlotToWaitlist({
+            tenantId: params.tenantId,
+            sourceAppointmentId: updated.id,
+            slotStartAt: updated.startAt,
+            slotEndAt: updated.endAt,
+            serviceId: updated.serviceId,
+            serviceName: updated.serviceName,
+            professionalId: updated.professionalId,
+            unitId: updated.unitId,
+          })
+        )
+      : Promise.resolve(),
   ]);
 
   const dto = serializeAppointment(updated);

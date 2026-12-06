@@ -63,6 +63,7 @@ function buildNotificationText(params: {
   timezone: string;
   reminderOffsetHours?: number | null;
   reminderOffsetMinutes?: number | null;
+  proactiveCancelReengage?: boolean;
 }): string {
   const {
     tenantName,
@@ -71,6 +72,7 @@ function buildNotificationText(params: {
     timezone,
     reminderOffsetHours,
     reminderOffsetMinutes,
+    proactiveCancelReengage,
   } = params;
   const { dateStr, timeStr } = formatDateTimeBR(appointment.startAt, timezone);
   const profLine = appointment.professional ? `\n👩‍⚕️ Profissional: ${appointment.professional.name}` : '';
@@ -100,7 +102,21 @@ function buildNotificationText(params: {
         `Olá, ${appointment.clientName}. Confirmamos o cancelamento do seu compromisso:\n` +
         `📌 Serviço: *${appointment.serviceName}*\n` +
         `📅 Horário cancelado: *${dateStr}* às *${timeStr}*.\n` +
-        `Quando quiser agendar um novo horário, é só nos chamar aqui!`
+        (proactiveCancelReengage
+          ? `\nSe quiser, já posso consultar outro dia e horário mais tranquilo para você ou te incluir na nossa lista de encaixe! É só me responder por aqui.`
+          : `Quando quiser agendar um novo horário, é só nos chamar aqui!`)
+      );
+    case 'FEEDBACK':
+      return (
+        `⭐ *Como foi seu atendimento? — ${tenantName}*\n` +
+        `Olá, ${appointment.clientName}! Muito obrigado pela sua visita para *${appointment.serviceName}*${appointment.professional ? ` com ${appointment.professional.name}` : ''}.\n\n` +
+        `Sua opinião é muito importante para continuarmos cuidando bem de você! De *1 a 5*, como você avalia a sua experiência hoje? (Se quiser deixar algum comentário ou sugestão, fique à vontade!)`
+      );
+    case 'NO_SHOW_RECOVERY':
+      return (
+        `💛 *Sentimos sua falta — ${tenantName}*\n` +
+        `Olá, ${appointment.clientName}! Notamos que você acabou não conseguindo comparecer ao seu horário de *${appointment.serviceName}* em *${dateStr}* às *${timeStr}*.\n\n` +
+        `Imprevistos acontecem! Se quiser, já posso verificar novos horários livres para reagendarmos em um dia mais tranquilo para você. É só responder por aqui!`
       );
     case 'REMINDER': {
       const offsetLabel = formatReminderOffsetLabel({
@@ -221,6 +237,7 @@ export async function triggerImmediateAppointmentNotification(params: {
     type,
     appointment,
     timezone: config.timezone || 'America/Sao_Paulo',
+    proactiveCancelReengage: Boolean(config.aiProactiveCancelReengage),
   });
 
   // Dedupe key prevents duplicate bursts for the same appointment state
@@ -251,6 +268,60 @@ export async function triggerImmediateAppointmentNotification(params: {
   });
 
   if (consentOk) {
+    await dispatchSingleNotification(notif.id);
+  }
+}
+
+export async function triggerProactivePostStatusNotification(params: {
+  tenantId: string;
+  appointment: AppointmentWithRelations;
+  newStatus: 'COMPLETED' | 'NO_SHOW';
+  config: ScheduleConfig;
+}): Promise<void> {
+  const { tenantId, appointment, newStatus, config } = params;
+  if (!appointment.clientPhone?.trim()) return;
+
+  if (newStatus === 'COMPLETED' && !config.aiProactiveFeedback) return;
+  if (newStatus === 'NO_SHOW' && !config.aiProactiveNoShowRecovery) return;
+
+  const type: AppointmentNotificationType =
+    newStatus === 'COMPLETED' ? 'FEEDBACK' : 'NO_SHOW_RECOVERY';
+  const dedupeKey = `${appointment.id}:${type}`;
+
+  const existing = await prisma.appointmentNotification.findUnique({
+    where: { dedupeKey },
+  });
+  if (existing) return;
+
+  const tenant = await prisma.tenant.findUnique({ where: { id: tenantId } });
+  const tenantName = tenant?.name ?? 'FOCLIENT';
+  const messagePreview = buildNotificationText({
+    tenantName,
+    type,
+    appointment,
+    timezone: config.timezone || 'America/Sao_Paulo',
+  });
+
+  const delayMinutes =
+    newStatus === 'COMPLETED' ? Math.max(0, config.aiProactiveFeedbackDelayMin ?? 60) : 0;
+  const scheduledFor = new Date(Date.now() + delayMinutes * 60 * 1000);
+  const consentOk = hasWhatsappConsent(appointment.contact);
+
+  const notif = await prisma.appointmentNotification.create({
+    data: {
+      tenantId,
+      appointmentId: appointment.id,
+      type,
+      scheduledFor,
+      status: consentOk ? 'PENDING' : 'SKIPPED_NO_CONSENT',
+      recipientPhone: appointment.clientPhone,
+      messagePreview,
+      errorMessage: consentOk ? null : 'Contato sem consentimento LGPD ativo.',
+      dedupeKey,
+    },
+  });
+
+  if (consentOk && delayMinutes === 0) {
     await dispatchSingleNotification(notif.id);
   }
 }
@@ -334,7 +405,7 @@ export async function processDueReminders(tenantId?: string): Promise<{ processe
   const due = await prisma.appointmentNotification.findMany({
     where: {
       ...(tenantId ? { tenantId } : {}),
-      type: 'REMINDER',
+      type: { in: ['REMINDER', 'FEEDBACK', 'NO_SHOW_RECOVERY'] },
       status: 'PENDING',
       scheduledFor: { lte: new Date() },
     },
