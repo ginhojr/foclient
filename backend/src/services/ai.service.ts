@@ -960,6 +960,7 @@ export async function generateAgentReply(params: {
     fallbackModel: dbAgent?.llmFallbackModel,
     geminiApiKey: dbAgent?.encryptedApiKey,
     openRouterApiKey: dbAgent?.encryptedOpenRouterKey,
+    coArenaApiKey: dbAgent?.encryptedCoArenaKey,
   });
 
   if (llmRes?.text) {

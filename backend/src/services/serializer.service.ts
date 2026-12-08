@@ -207,6 +207,7 @@ export function serializeAIAgent(agent: AIAgent | null, tenantName: string) {
     llmFallbackModel: agent.llmFallbackModel,
     hasGeminiKey: Boolean(agent.encryptedApiKey),
     hasOpenRouterKey: Boolean(agent.encryptedOpenRouterKey),
+    hasCoArenaKey: Boolean(agent.encryptedCoArenaKey),
     skillVersion: agent.skillVersion,
   };
 }

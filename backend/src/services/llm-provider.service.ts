@@ -7,12 +7,13 @@ export interface LLMGenerateRequest {
   tenantId: string;
   systemPrompt: string;
   userPrompt: string;
-  provider?: string; // GEMINI | OPENROUTER
+  provider?: string; // GEMINI | OPENROUTER | COARENA
   model?: string;
   fallbackProvider?: string | null;
   fallbackModel?: string | null;
   geminiApiKey?: string | null;
   openRouterApiKey?: string | null;
+  coArenaApiKey?: string | null;
 }
 
 export interface LLMGenerateResponse {
@@ -207,6 +208,128 @@ async function callOpenRouter(
   };
 }
 
+export interface CoArenaModelInfo {
+  id: string;
+  name: string;
+  provider: 'COARENA';
+  isFree: boolean;
+  contextLength: number;
+}
+
+const DEFAULT_COARENA_MODELS: CoArenaModelInfo[] = [
+  {
+    id: 'ergo-1-0',
+    name: 'Amazon Ergo 1.0 (Open-Weights — 1M contexto)',
+    provider: 'COARENA',
+    isFree: false,
+    contextLength: 1000000,
+  },
+];
+
+let cachedCoArenaCatalog: { models: CoArenaModelInfo[]; fetchedAt: number } | null = null;
+
+/**
+ * Fetches available models from CoArena (OpenAI-compatible /models) with 30-minute cache.
+ * Always ensures Amazon Ergo 1.0 (ergo-1-0) is present as the featured default.
+ */
+export async function fetchCoArenaCatalog(): Promise<CoArenaModelInfo[]> {
+  if (cachedCoArenaCatalog && Date.now() - cachedCoArenaCatalog.fetchedAt < 30 * 60 * 1000) {
+    return cachedCoArenaCatalog.models;
+  }
+
+  const baseUrl = (env.COARENA_BASE_URL || 'https://coarena.ai/api/v1').replace(/\/+$/, '');
+  const apiKey = env.COARENA_API_KEY?.trim() || process.env.COARENA_API_KEY?.trim() || '';
+
+  try {
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+    const res = await fetch(`${baseUrl}/models`, {
+      headers,
+      signal: AbortSignal.timeout(5000),
+    });
+    if (res.ok) {
+      const json = (await res.json()) as { data?: any[] };
+      if (Array.isArray(json.data) && json.data.length > 0) {
+        const fetched: CoArenaModelInfo[] = json.data
+          .filter((m) => typeof m?.id === 'string' && m.id.trim().length > 0)
+          .slice(0, 80)
+          .map((m) => ({
+            id: String(m.id),
+            name: String(m.name || m.id),
+            provider: 'COARENA' as const,
+            isFree: false,
+            contextLength: Number(m.context_length ?? 128000),
+          }));
+
+        const hasErgo = fetched.some((m) => m.id === 'ergo-1-0');
+        const models = hasErgo
+          ? [
+              ...fetched.filter((m) => m.id === 'ergo-1-0'),
+              ...fetched.filter((m) => m.id !== 'ergo-1-0'),
+            ]
+          : [...DEFAULT_COARENA_MODELS, ...fetched];
+
+        cachedCoArenaCatalog = { models, fetchedAt: Date.now() };
+        return models;
+      }
+    }
+  } catch {
+    // Fallback to curated default list (Amazon Ergo 1.0)
+  }
+
+  return DEFAULT_COARENA_MODELS;
+}
+
+async function callCoArena(
+  apiKey: string,
+  model: string,
+  systemPrompt: string,
+  userPrompt: string
+) {
+  const baseUrl = (env.COARENA_BASE_URL || 'https://coarena.ai/api/v1').replace(/\/+$/, '');
+  const res = await fetch(`${baseUrl}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      model: model || 'ergo-1-0',
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+      temperature: 0.4,
+      max_tokens: 2048,
+    }),
+    signal: AbortSignal.timeout(25000),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`CoArena HTTP ${res.status}: ${errText.slice(0, 200)}`);
+  }
+
+  const data = (await res.json()) as any;
+  const rawContent = data.choices?.[0]?.message?.content;
+  const text = (
+    typeof rawContent === 'string'
+      ? rawContent
+      : Array.isArray(rawContent)
+        ? rawContent
+            .map((part: any) => (typeof part === 'string' ? part : part?.text || ''))
+            .join('')
+        : ''
+  ).trim();
+  if (!text) throw new Error('CoArena returned empty completion');
+  return {
+    text,
+    promptTokens: Number(data.usage?.prompt_tokens ?? 0),
+    outputTokens: Number(data.usage?.completion_tokens ?? 0),
+  };
+}
+
 function decryptSafe(encrypted?: string | null): string {
   if (!encrypted) return '';
   try {
@@ -224,10 +347,21 @@ export async function generateWithConfiguredLLM(
   req: LLMGenerateRequest
 ): Promise<LLMGenerateResponse | null> {
   const primaryProvider = (req.provider || 'GEMINI').toUpperCase();
-  const primaryModel = req.model || (primaryProvider === 'OPENROUTER' ? 'google/gemini-2.0-flash-exp:free' : env.GEMINI_MODEL);
+  const primaryModel =
+    req.model ||
+    (primaryProvider === 'OPENROUTER'
+      ? 'google/gemini-2.0-flash-exp:free'
+      : primaryProvider === 'COARENA'
+        ? 'ergo-1-0'
+        : env.GEMINI_MODEL);
 
   const geminiKey = decryptSafe(req.geminiApiKey) || env.GEMINI_API_KEY?.trim() || '';
   const openRouterKey = decryptSafe(req.openRouterApiKey) || process.env.OPENROUTER_API_KEY?.trim() || '';
+  const coArenaKey =
+    decryptSafe(req.coArenaApiKey) ||
+    env.COARENA_API_KEY?.trim() ||
+    process.env.COARENA_API_KEY?.trim() ||
+    '';
 
   const attempt = async (provider: string, model: string, usedFallback: boolean) => {
     const t0 = Date.now();
@@ -236,6 +370,9 @@ export async function generateWithConfiguredLLM(
       if (provider === 'OPENROUTER') {
         if (!openRouterKey) return null;
         res = await callOpenRouter(openRouterKey, model, req.systemPrompt, req.userPrompt);
+      } else if (provider === 'COARENA') {
+        if (!coArenaKey) return null;
+        res = await callCoArena(coArenaKey, model, req.systemPrompt, req.userPrompt);
       } else {
         if (!geminiKey) return null;
         res = await callGemini(geminiKey, model, req.systemPrompt, req.userPrompt);
@@ -281,13 +418,14 @@ export async function generateWithConfiguredLLM(
     if (primary) return primary;
   } catch (err) {
     console.warn(`[LLMProvider] Primary ${primaryProvider}/${primaryModel} failed:`, err);
-    if (req.fallbackProvider && req.fallbackModel) {
-      try {
-        const fb = await attempt(req.fallbackProvider.toUpperCase(), req.fallbackModel, true);
-        if (fb) return fb;
-      } catch (fbErr) {
-        console.warn('[LLMProvider] Fallback also failed:', fbErr);
-      }
+  }
+
+  if (req.fallbackProvider && req.fallbackModel) {
+    try {
+      const fb = await attempt(req.fallbackProvider.toUpperCase(), req.fallbackModel, true);
+      if (fb) return fb;
+    } catch (fbErr) {
+      console.warn('[LLMProvider] Fallback also failed:', fbErr);
     }
   }
 

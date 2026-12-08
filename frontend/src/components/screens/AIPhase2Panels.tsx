@@ -51,16 +51,18 @@ export function AIPhase2Panels() {
   const [insConditions, setInsConditions] = useState('');
 
   // LLM Provider state
-  const [llmProvider, setLlmProvider] = useState<'GEMINI' | 'OPENROUTER'>('GEMINI');
+  const [llmProvider, setLlmProvider] = useState<'GEMINI' | 'OPENROUTER' | 'COARENA'>('GEMINI');
   const [llmModel, setLlmModel] = useState('gemini-3.1-flash-lite');
-  const [fallbackProvider, setFallbackProvider] = useState<'GEMINI' | 'OPENROUTER' | ''>('');
+  const [fallbackProvider, setFallbackProvider] = useState<'GEMINI' | 'OPENROUTER' | 'COARENA' | ''>('');
   const [fallbackModel, setFallbackModel] = useState('');
   const [geminiApiKey, setGeminiApiKey] = useState('');
   const [openRouterApiKey, setOpenRouterApiKey] = useState('');
+  const [coArenaApiKey, setCoArenaApiKey] = useState('');
   const [freeOnly, setFreeOnly] = useState(true);
   const [modelSearch, setModelSearch] = useState('');
   const [geminiModels, setGeminiModels] = useState<LLMModelOption[]>([]);
   const [openRouterModels, setOpenRouterModels] = useState<LLMModelOption[]>([]);
+  const [coArenaModels, setCoArenaModels] = useState<LLMModelOption[]>([]);
   const [llmUsageSummary, setLlmUsageSummary] = useState<any>(null);
   const [loadingModels, setLoadingModels] = useState(false);
 
@@ -93,6 +95,7 @@ export function AIPhase2Panels() {
       if (ag?.llmFallbackModel) setFallbackModel(ag.llmFallbackModel);
       setGeminiModels(modelsRes.geminiModels || []);
       setOpenRouterModels(modelsRes.openRouterModels || []);
+      setCoArenaModels(modelsRes.coArenaModels || []);
       setLlmUsageSummary(usageRes.summary || null);
     } catch {
       // ignore
@@ -160,9 +163,11 @@ export function AIPhase2Panels() {
         llmFallbackModel: fallbackModel || null,
         geminiApiKey: geminiApiKey || undefined,
         openRouterApiKey: openRouterApiKey || undefined,
+        coArenaApiKey: coArenaApiKey || undefined,
       });
       setGeminiApiKey('');
       setOpenRouterApiKey('');
+      setCoArenaApiKey('');
       setStatusMsg(
         `Modelo de IA atualizado para ${llmProvider} (${llmModel})! Chaves criptografadas com AES-256 no servidor.`
       );
@@ -182,7 +187,12 @@ export function AIPhase2Panels() {
     }
   };
 
-  const activeModelsList = llmProvider === 'GEMINI' ? geminiModels : openRouterModels;
+  const activeModelsList =
+    llmProvider === 'GEMINI'
+      ? geminiModels
+      : llmProvider === 'OPENROUTER'
+        ? openRouterModels
+        : coArenaModels;
 
   return (
     <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 space-y-5">
@@ -384,15 +394,18 @@ export function AIPhase2Panels() {
               <select
                 value={llmProvider}
                 onChange={(e) => {
-                  const next = e.target.value as 'GEMINI' | 'OPENROUTER';
+                  const next = e.target.value as 'GEMINI' | 'OPENROUTER' | 'COARENA';
                   setLlmProvider(next);
-                  if (next === 'GEMINI') setLlmModel('gemini-2.0-flash');
-                  else if (openRouterModels[0]) setLlmModel(openRouterModels[0].id);
+                  if (next === 'GEMINI') setLlmModel(geminiModels[0]?.id || 'gemini-3.1-flash-lite');
+                  else if (next === 'OPENROUTER' && openRouterModels[0])
+                    setLlmModel(openRouterModels[0].id);
+                  else if (next === 'COARENA') setLlmModel(coArenaModels[0]?.id || 'ergo-1-0');
                 }}
                 className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs"
               >
                 <option value="GEMINI">Google Gemini (Nativo)</option>
                 <option value="OPENROUTER">OpenRouter (Catálogo Dinâmico — Gratuitos &amp; Pagos)</option>
+                <option value="COARENA">CoArena (Amazon Ergo 1.0 &amp; OpenAI-Compatible)</option>
               </select>
             </div>
 
@@ -478,6 +491,20 @@ export function AIPhase2Panels() {
             </div>
 
             <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1">
+                <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
+                Chave API CoArena (criptografada AES-256 no servidor)
+              </label>
+              <input
+                type="password"
+                value={coArenaApiKey}
+                onChange={(e) => setCoArenaApiKey(e.target.value)}
+                placeholder="Chave CoArena para Amazon Ergo 1.0 (deixe em branco para manter)"
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs"
+              />
+            </div>
+
+            <div className="space-y-1.5">
               <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Provedor de Fallback Automático (Opcional)
               </label>
@@ -489,6 +516,7 @@ export function AIPhase2Panels() {
                 <option value="">Sem fallback externo (usa Motor Conversacional Local)</option>
                 <option value="GEMINI">Google Gemini</option>
                 <option value="OPENROUTER">OpenRouter</option>
+                <option value="COARENA">CoArena (Amazon Ergo 1.0)</option>
               </select>
             </div>
 
@@ -499,7 +527,7 @@ export function AIPhase2Panels() {
               <input
                 value={fallbackModel}
                 onChange={(e) => setFallbackModel(e.target.value)}
-                placeholder="ex: gemini-2.0-flash ou meta-llama/llama-3.3-70b-instruct:free"
+                placeholder="ex: gemini-3.1-flash-lite, ergo-1-0 ou meta-llama/llama-3.3-70b-instruct:free"
                 className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs"
               />
             </div>

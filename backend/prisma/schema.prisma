@@ -326,12 +326,13 @@ model AIAgent {
   handoffOnFrustration Boolean  @default(true) @map("handoff_on_frustration")
   knowledgeDocuments   Json     @default("[]") @map("knowledge_documents")
   businessProfile      Json?    @default("{}") @map("business_profile")
-  llmProvider          String   @default("GEMINI") @map("llm_provider") // GEMINI | OPENROUTER
+  llmProvider          String   @default("GEMINI") @map("llm_provider") // GEMINI | OPENROUTER | COARENA
   llmModel             String   @default("gemini-2.5-flash") @map("llm_model")
   llmFallbackProvider  String?  @map("llm_fallback_provider")
   llmFallbackModel     String?  @map("llm_fallback_model")
   encryptedApiKey      String?  @map("encrypted_api_key") @db.Text
   encryptedOpenRouterKey String? @map("encrypted_openrouter_key") @db.Text
+  encryptedCoArenaKey  String?  @map("encrypted_coarena_key") @db.Text
   skillVersion         String   @default("2.0.0") @map("skill_version")
   createdAt            DateTime @default(now()) @map("created_at")
   updatedAt            DateTime @updatedAt @map("updated_at")

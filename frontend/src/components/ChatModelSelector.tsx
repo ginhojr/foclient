@@ -9,14 +9,17 @@ interface LLMModelOption {
   isFree?: boolean;
 }
 
+type LLMProviderType = 'GEMINI' | 'OPENROUTER' | 'COARENA';
+
 export function ChatModelSelector() {
   const { activeTenant } = useFoclient();
   const [open, setOpen] = useState(false);
-  const [provider, setProvider] = useState<'GEMINI' | 'OPENROUTER'>('GEMINI');
+  const [provider, setProvider] = useState<LLMProviderType>('GEMINI');
   const [model, setModel] = useState('gemini-3.1-flash-lite');
   const [freeOnly, setFreeOnly] = useState(true);
   const [geminiModels, setGeminiModels] = useState<LLMModelOption[]>([]);
   const [openRouterModels, setOpenRouterModels] = useState<LLMModelOption[]>([]);
+  const [coArenaModels, setCoArenaModels] = useState<LLMModelOption[]>([]);
   const [saving, setSaving] = useState(false);
   const [savedFeedback, setSavedFeedback] = useState(false);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
@@ -35,6 +38,7 @@ export function ChatModelSelector() {
       }
       setGeminiModels(modelsRes?.geminiModels || []);
       setOpenRouterModels(modelsRes?.openRouterModels || []);
+      setCoArenaModels(modelsRes?.coArenaModels || []);
     } catch {
       // ignore silently
     }
@@ -54,7 +58,7 @@ export function ChatModelSelector() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [open]);
 
-  const handleSelectModel = async (nextProvider: 'GEMINI' | 'OPENROUTER', nextModel: string) => {
+  const handleSelectModel = async (nextProvider: LLMProviderType, nextModel: string) => {
     setProvider(nextProvider);
     setModel(nextModel);
     setSaving(true);
@@ -74,7 +78,14 @@ export function ChatModelSelector() {
   };
 
   const shortModelLabel = model.includes('/') ? model.split('/').pop() || model : model;
-  const activeList = provider === 'GEMINI' ? geminiModels : openRouterModels;
+  const activeList =
+    provider === 'GEMINI'
+      ? geminiModels
+      : provider === 'OPENROUTER'
+        ? openRouterModels
+        : coArenaModels;
+  const providerLabel =
+    provider === 'GEMINI' ? 'Gemini' : provider === 'OPENROUTER' ? 'OpenRouter' : 'CoArena';
 
   return (
     <div ref={wrapperRef} className="relative">
@@ -86,7 +97,7 @@ export function ChatModelSelector() {
       >
         <Cpu className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
         <span className="truncate">
-          {provider === 'GEMINI' ? 'Gemini' : 'OpenRouter'}:{' '}
+          {providerLabel}:{' '}
           <strong className="font-semibold">{shortModelLabel}</strong>
         </span>
         {savedFeedback ? (
@@ -106,7 +117,7 @@ export function ChatModelSelector() {
             {saving && <span className="text-[10px] text-indigo-500 font-semibold">Salvando...</span>}
           </div>
 
-          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
             <button
               type="button"
               onClick={() => setProvider('GEMINI')}
@@ -116,7 +127,7 @@ export function ChatModelSelector() {
                   : 'text-slate-600 dark:text-slate-400'
               }`}
             >
-              Google Gemini
+              Gemini
             </button>
             <button
               type="button"
@@ -128,6 +139,17 @@ export function ChatModelSelector() {
               }`}
             >
               OpenRouter
+            </button>
+            <button
+              type="button"
+              onClick={() => setProvider('COARENA')}
+              className={`py-1.5 rounded-md text-xs font-semibold transition ${
+                provider === 'COARENA'
+                  ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              CoArena
             </button>
           </div>
 

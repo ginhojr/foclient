@@ -7,7 +7,6 @@ import {
   Check,
   ChevronDown,
   CreditCard,
-  Glasses,
   Kanban,
   LayoutDashboard,
   LogOut,
@@ -41,8 +40,8 @@ const SCREEN_META: Record<ScreenId, { title: string; subtitle: string }> = {
     subtitle: 'Calendário compartilhado em tempo real entre IA, WhatsApp e equipe',
   },
   optics: {
-    title: 'Ótica & Aprovação de Fornecedores',
-    subtitle: 'Fornecedores, esteira de produção (13 etapas) e Central de Aprovação Humana',
+    title: 'Fornecedores',
+    subtitle: 'Fornecedores, esteira de pedidos e Central de Aprovação Humana',
   },
   kanban: {
     title: 'CRM Kanban',
@@ -106,7 +105,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const unreadNotifications = notifications.filter((n) => !n.read).length;
   const isWaConnected = whatsappStatus.status === 'CONNECTED';
   const isWaQrReady = whatsappStatus.status === 'QR_READY';
-  const isOpticsTenant = /otic|ótic/i.test(activeTenant.segment || '');
 
   const navItems: {
     id: ScreenId;
@@ -124,8 +122,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     { id: 'schedule', label: 'Agenda Inteligente', icon: Calendar },
     {
       id: 'optics',
-      label: isOpticsTenant ? 'Ótica & Fornecedores' : 'Fornecedores & Pedidos',
-      icon: isOpticsTenant ? Glasses : Truck,
+      label: 'Fornecedores',
+      icon: Truck,
     },
     { id: 'kanban', label: 'CRM Kanban', icon: Kanban },
     { id: 'contacts', label: 'Contatos & LGPD', icon: Users },
@@ -375,16 +373,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </button>
             <div className="min-w-0">
               <h1 className="text-base font-semibold tracking-tight text-slate-900 dark:text-white truncate">
-                {activeScreen === 'optics' && !isOpticsTenant
-                  ? 'Fornecedores & Aprovação de Pedidos'
-                  : SCREEN_META[activeScreen].title}
+                {SCREEN_META[activeScreen].title}
               </h1>
               <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400 truncate">
                 {activeScreen === 'super-admin'
                   ? SCREEN_META[activeScreen].subtitle
-                  : activeScreen === 'optics' && !isOpticsTenant
-                    ? `${activeTenant.name} · Fornecedores, pedidos em andamento e Central de Aprovação Humana`
-                    : `${activeTenant.name} · ${SCREEN_META[activeScreen].subtitle}`}
+                  : `${activeTenant.name} · ${SCREEN_META[activeScreen].subtitle}`}
               </p>
             </div>
           </div>

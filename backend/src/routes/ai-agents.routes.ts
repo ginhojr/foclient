@@ -5,7 +5,7 @@ import { encryptSecret } from '../lib/crypto';
 import { prisma } from '../lib/prisma';
 import { authenticate, requireRoles } from '../middlewares/auth';
 import { generateAgentReply, KnowledgeDoc } from '../services/ai.service';
-import { fetchOpenRouterCatalog } from '../services/llm-provider.service';
+import { fetchCoArenaCatalog, fetchOpenRouterCatalog } from '../services/llm-provider.service';
 import { serializeAIAgent } from '../services/serializer.service';
 import {
   listAllSkillModules,
@@ -522,10 +522,31 @@ export async function aiAgentsRoutes(app: FastifyInstance): Promise<void> {
         });
       }
 
-      let openRouterModels = await fetchOpenRouterCatalog(wantFreeOnly);
+      if (provider === 'COARENA') {
+        let coArenaModels = await fetchCoArenaCatalog();
+        if (search?.trim()) {
+          const q = search.trim().toLowerCase();
+          coArenaModels = coArenaModels.filter(
+            (m) => m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)
+          );
+        }
+        return reply.send({
+          provider: 'COARENA',
+          models: coArenaModels,
+          source: 'coarena',
+        });
+      }
+
+      let [openRouterModels, coArenaModels] = await Promise.all([
+        fetchOpenRouterCatalog(wantFreeOnly),
+        fetchCoArenaCatalog(),
+      ]);
       if (search?.trim()) {
         const q = search.trim().toLowerCase();
         openRouterModels = openRouterModels.filter(
+          (m) => m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)
+        );
+        coArenaModels = coArenaModels.filter(
           (m) => m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)
         );
       }
@@ -534,7 +555,9 @@ export async function aiAgentsRoutes(app: FastifyInstance): Promise<void> {
         provider: provider || 'ALL',
         geminiModels: GEMINI_STATIC_MODELS,
         openRouterModels,
+        coArenaModels,
         totalOpenRouter: openRouterModels.length,
+        totalCoArena: coArenaModels.length,
       });
     }
   );
@@ -550,12 +573,13 @@ export async function aiAgentsRoutes(app: FastifyInstance): Promise<void> {
     },
     async (request, reply) => {
       const schema = z.object({
-        llmProvider: z.enum(['GEMINI', 'OPENROUTER']),
+        llmProvider: z.enum(['GEMINI', 'OPENROUTER', 'COARENA']),
         llmModel: z.string().min(2),
-        llmFallbackProvider: z.enum(['GEMINI', 'OPENROUTER']).nullable().optional(),
+        llmFallbackProvider: z.enum(['GEMINI', 'OPENROUTER', 'COARENA']).nullable().optional(),
         llmFallbackModel: z.string().nullable().optional(),
         geminiApiKey: z.string().optional(),
         openRouterApiKey: z.string().optional(),
+        coArenaApiKey: z.string().optional(),
       });
       const parsed = schema.safeParse(request.body);
       if (!parsed.success) {
@@ -572,6 +596,9 @@ export async function aiAgentsRoutes(app: FastifyInstance): Promise<void> {
       const encryptedOpenRouterKey = d.openRouterApiKey?.trim()
         ? encryptSecret(d.openRouterApiKey.trim())
         : undefined;
+      const encryptedCoArenaKey = d.coArenaApiKey?.trim()
+        ? encryptSecret(d.coArenaApiKey.trim())
+        : undefined;
 
       const updated = await prisma.aIAgent.upsert({
         where: { tenantId: request.tenantId },
@@ -584,6 +611,7 @@ export async function aiAgentsRoutes(app: FastifyInstance): Promise<void> {
             d.llmFallbackModel !== undefined ? d.llmFallbackModel?.trim() || null : undefined,
           ...(encryptedApiKey ? { encryptedApiKey } : {}),
           ...(encryptedOpenRouterKey ? { encryptedOpenRouterKey } : {}),
+          ...(encryptedCoArenaKey ? { encryptedCoArenaKey } : {}),
         },
         create: {
           tenantId: request.tenantId,
@@ -594,6 +622,7 @@ export async function aiAgentsRoutes(app: FastifyInstance): Promise<void> {
           llmFallbackModel: d.llmFallbackModel?.trim() || null,
           encryptedApiKey: encryptedApiKey ?? null,
           encryptedOpenRouterKey: encryptedOpenRouterKey ?? null,
+          encryptedCoArenaKey: encryptedCoArenaKey ?? null,
         },
       });
 

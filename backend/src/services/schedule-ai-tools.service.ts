@@ -388,6 +388,10 @@ export function isScheduleIntentMessage(
     keywords.some((kw) => norm.includes(kw)) ||
     isListMyAppointmentsIntent(norm) ||
     isCancelAppointmentIntent(norm) ||
+    (isVagueOrGeneralTriageRequest(norm) &&
+      /\b(quero|queria|gostaria|preciso|posso|passar|fazer|consulta|avaliacao|triagem|atendimento|dor)\b/.test(
+        norm
+      )) ||
     (extractDateFromMessage(norm) !== null &&
       (norm.includes('dispon') || norm.includes('tem') || norm.includes('livre') || norm.includes('dia')))
   );

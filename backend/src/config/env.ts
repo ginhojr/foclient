@@ -26,6 +26,8 @@ const envSchema = z.object({
   WHATSAPP_SESSIONS_DIR: z.string().default('.wa_sessions'),
   GEMINI_API_KEY: z.string().optional().default(''),
   GEMINI_MODEL: z.string().default('gemini-2.5-flash'),
+  COARENA_API_KEY: z.string().optional().default(''),
+  COARENA_BASE_URL: z.string().default('https://coarena.ai/api/v1'),
   META_API_VERSION: z.string().default('v21.0'),
   META_WEBHOOK_VERIFY_TOKEN: z.string().default('foclient-meta-verify-token'),
 });
