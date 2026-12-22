@@ -21,8 +21,12 @@ import {
 import { loadSkillBundleForSegment } from './skill-loader.service';
 import {
   addToWaitlist,
+  executeReminderAction,
+  executeReminderConfirmAll,
   handleReminderConfirmationReply,
   handleWaitlistOfferReply,
+  normalizeNotifyUntilTime,
+  ReminderAction,
 } from './waitlist.service';
 
 export interface KnowledgeDoc {
@@ -153,7 +157,8 @@ const CATALOG_STOPWORDS = new Set([
   'sexta', 'sabado', 'domingo', 'feira', 'doutor', 'doutora', 'profissional',
   'dentista', 'medico', 'medica', 'procedimento', 'procedimentos', 'tratamento',
   'tratamentos', 'orcamento', 'avaliacao', 'presencial', 'presencialmente', 'dentaria',
-  'dentario', 'completa', 'completo', 'geral',
+  'dentario', 'completa', 'completo', 'geral', 'fila', 'espera', 'encaixe',
+  'encaixar', 'desistencia', 'entrar', 'outra', 'outro', 'data',
 ]);
 
 function matchTenantCatalog(params: {
@@ -181,8 +186,14 @@ function matchTenantCatalog(params: {
       : undefined);
 
   const matchedProfessional = professionals.find((prof) => {
-    const hay = normalizeText(`${prof.name} ${prof.specialty}`);
-    return meaningfulTokens.some((t) => hay.includes(t));
+    const nameTokens = normalizeText(prof.name)
+      .replace(/\b(dr|dra|doutor|doutora)\.?\b/g, '')
+      .trim()
+      .split(/\s+/)
+      .filter((t) => t.length > 2);
+    return nameTokens.some((nameTok) =>
+      meaningfulTokens.some((t) => t === nameTok || new RegExp(`\\b${nameTok}\\b`).test(t))
+    );
   });
 
   const matchedDoc = knowledgeBase.find((doc) => {
@@ -214,6 +225,7 @@ export async function generateAgentReply(params: {
   contactId?: string | null;
   contactName?: string;
   contactPhone?: string;
+  quotedMessageId?: string | null;
   conversationHistory?: { sender: string; content: string }[];
   overrideConfig?: {
     name?: string;
@@ -292,6 +304,11 @@ export async function generateAgentReply(params: {
     .replace(/^\[Áudio transcrito\]:\s*/i, '')
     .trim();
 
+  // Capture previous AI interaction timestamp BEFORE extractFactsFromMessage updates lastInteractionAt
+  const previousLastInteractionAt = loadedCtx.lastInteractionAt
+    ? new Date(loadedCtx.lastInteractionAt)
+    : null;
+
   const { updated: ctx, isResumingAfterPause, isPureGreeting, extractedNow } =
     extractFactsFromMessage(loadedCtx, cleanedUserMessage);
 
@@ -335,6 +352,11 @@ export async function generateAgentReply(params: {
     ctx.topic = 'lentes de porcelana';
   } else if (matchedDoc && !ctx.topic) {
     ctx.topic = matchedDoc.title.replace(/\.(pdf|docx?)$/i, '').replace(/_/g, ' ');
+  }
+
+  if (matchedProfessional && !asksHoursOrLocation && !asksServicesCatalog) {
+    ctx.pendingProfessionalId = matchedProfessional.id;
+    if (matchedProfessional.unitId) ctx.pendingUnitId = matchedProfessional.unitId;
   }
 
   const finalize = async (result: AIReplyResult): Promise<AIReplyResult> => {
@@ -429,6 +451,143 @@ export async function generateAgentReply(params: {
     );
   };
 
+  // 0. PRIORITY: REMINDER DISAMBIGUATION CHOICE, QUOTED REMINDER REPLY, OR NEWER REMINDER / WAITLIST OFFER
+  // Runs BEFORE stale menus (confirm_handoff, select_service, confirm_waitlist) so a freshly sent
+  // reminder or waitlist offer is NEVER hijacked by an old menu stuck in conversation context!
+  if (ctx.awaiting === 'select_reminder_disambiguation') {
+    const pickedMatch = norm.replace(/[!?.,]+$/g, '').trim().match(/^(?:(?:opcao|numero)\s+)?(\d{1,2})$/);
+    const pickedNum = pickedMatch ? Number(pickedMatch[1]) : null;
+    const pickedOpt =
+      pickedNum !== null
+        ? ctx.presentedOptions.find((o) => o.index === pickedNum && o.type === 'action')
+        : undefined;
+
+    if (pickedOpt?.value?.startsWith('reminder_all:')) {
+      const ids = pickedOpt.value.slice('reminder_all:'.length).split(',').filter(Boolean);
+      const batchRes = await executeReminderConfirmAll({
+        tenantId: params.tenantId,
+        appointmentIds: ids,
+      });
+      ctx.awaiting = 'none';
+      ctx.presentedOptions = [];
+      return finalize({
+        text: batchRes.replyText,
+        triggeredHandoff: false,
+        includedPixOffer: false,
+        provider: 'schedule-tool',
+      });
+    }
+
+    if (pickedOpt?.value?.startsWith('reminder:')) {
+      const [, apptId, actionStr] = pickedOpt.value.split(':');
+      if (apptId && actionStr) {
+        const execRes = await executeReminderAction({
+          tenantId: params.tenantId,
+          appointmentId: apptId,
+          action: actionStr as ReminderAction,
+        });
+        if (execRes.action === 'RESCHEDULE_REQUESTED') {
+          ctx.stage = 'scheduling';
+          ctx.awaiting = 'select_date_or_slot';
+          ctx.presentedOptions = [];
+        } else {
+          ctx.awaiting = 'none';
+          ctx.presentedOptions = [];
+        }
+        return finalize({
+          text: execRes.replyText || 'Pronto! Atualizei seu agendamento.',
+          triggeredHandoff: false,
+          includedPixOffer: false,
+          appointmentId: execRes.appointmentId,
+          provider: 'schedule-tool',
+        });
+      }
+    }
+
+    if (/\b(cancelar|deixa pra la|nenhum|nenhuma|nao quero)\b/.test(norm)) {
+      ctx.awaiting = 'none';
+      ctx.presentedOptions = [];
+      return finalize({
+        text: 'Tudo bem! Não alterei nenhum dos seus agendamentos. Se precisar de algo, é só chamar!',
+        triggeredHandoff: false,
+        includedPixOffer: false,
+        provider: 'schedule-tool',
+      });
+    }
+
+    // If user typed something unrelated (e.g. a new question), clear disambiguation and continue normally
+    ctx.awaiting = 'none';
+    ctx.presentedOptions = [];
+  }
+
+  {
+    const hasExplicitQuote = Boolean(params.quotedMessageId);
+    const allowAnyRecentReminder =
+      ctx.awaiting === 'none' || isResumingAfterPause || hasExplicitQuote;
+
+    // Check waitlist offer first when idle, resuming after pause, or quoting
+    if (allowAnyRecentReminder) {
+      const waitlistReply = await handleWaitlistOfferReply({
+        tenantId: params.tenantId,
+        contactId: params.contactId,
+        contactPhone: params.contactPhone,
+        userMessage: params.userMessage,
+      });
+      if (waitlistReply.handled && waitlistReply.replyText) {
+        ctx.awaiting = 'none';
+        ctx.presentedOptions = [];
+        return finalize({
+          text: waitlistReply.replyText,
+          triggeredHandoff: false,
+          includedPixOffer: false,
+          appointmentId: waitlistReply.appointmentId,
+          provider: 'schedule-tool',
+        });
+      }
+    }
+
+    // Check reminder confirmation reply:
+    // - If idle / resuming after pause / quoting a specific reminder: check all active reminders.
+    // - Even if an older menu is active (`ctx.awaiting !== 'none'`): STILL check reminders sent AFTER
+    //   the last AI interaction (`onlySentAfter: previousLastInteractionAt`) so a new reminder ALWAYS wins!
+    const reminderReply = await handleReminderConfirmationReply({
+      tenantId: params.tenantId,
+      contactId: params.contactId,
+      contactPhone: params.contactPhone,
+      userMessage: params.userMessage,
+      quotedMessageId: params.quotedMessageId,
+      onlySentAfter: allowAnyRecentReminder ? null : previousLastInteractionAt,
+    });
+    if (reminderReply.handled && reminderReply.replyText) {
+      if (reminderReply.needsDisambiguation && reminderReply.disambiguationOptions?.length) {
+        ctx.awaiting = 'select_reminder_disambiguation';
+        ctx.presentedOptions = reminderReply.disambiguationOptions.map((opt) => ({
+          index: opt.index,
+          type: 'action',
+          label: opt.label,
+          value:
+            opt.action === 'CONFIRM_ALL'
+              ? `reminder_all:${(opt.appointmentIds || []).join(',')}`
+              : `reminder:${opt.appointmentId}:${opt.action}`,
+        }));
+      } else if (reminderReply.action === 'RESCHEDULE_REQUESTED') {
+        ctx.stage = 'scheduling';
+        ctx.awaiting = 'select_date_or_slot';
+        ctx.presentedOptions = [];
+      } else {
+        ctx.awaiting = 'none';
+        ctx.presentedOptions = [];
+      }
+      return finalize({
+        text: reminderReply.replyText,
+        triggeredHandoff: false,
+        includedPixOffer: false,
+        appointmentId: reminderReply.appointmentId,
+        provider: 'schedule-tool',
+      });
+    }
+  }
+
   // 0a. Handle confirmation of human handoff ("Sim" or "1" after AI offered human)
   if (ctx.awaiting === 'confirm_handoff') {
     const hasResumeOption = Boolean(ctx.handoffHasResumeOption);
@@ -508,12 +667,63 @@ export async function generateAgentReply(params: {
     isScheduleMsg = isScheduleIntentMessage(params.userMessage, ctx);
   }
 
-  // 0b. Handle numbered selection or vague/triage reply when awaiting service choice
+const SPOKEN_PT_NUMBERS: Record<string, number> = {
+  um: 1,
+  uma: 1,
+  primeiro: 1,
+  primeira: 1,
+  dois: 2,
+  duas: 2,
+  segundo: 2,
+  segunda: 2,
+  tres: 3,
+  terceiro: 3,
+  terceira: 3,
+  quatro: 4,
+  quarto: 4,
+  quarta: 4,
+  cinco: 5,
+  quinto: 5,
+  quinta: 5,
+  seis: 6,
+  sexto: 6,
+  sexta: 6,
+  sete: 7,
+  setimo: 7,
+  setima: 7,
+  oito: 8,
+  oitavo: 8,
+  oitava: 8,
+  nove: 9,
+  nono: 9,
+  nona: 9,
+  dez: 10,
+  decimo: 10,
+  decima: 10,
+  onze: 11,
+  doze: 12,
+};
+
+function parseOptionNumber(normText: string): number | null {
+  const cleaned = normText.replace(/[!?.,]+$/g, '').trim();
+  const digitMatch = cleaned.match(
+    /^(?:(?:eu\s+)?(?:quero\s+)?(?:a\s+|o\s+)?(?:opcao|numero|item)\s+)?(\d{1,2})$/
+  );
+  if (digitMatch) return Number(digitMatch[1]);
+  const spokenMatch = cleaned.match(
+    /^(?:(?:eu\s+)?(?:quero\s+)?(?:a\s+|o\s+)?(?:opcao|numero|item)\s+)?(um|uma|primeiro|primeira|dois|duas|segundo|segunda|tres|terceiro|terceira|quatro|quarto|quarta|cinco|quinto|quinta|seis|sexto|sexta|sete|setimo|setima|oito|oitavo|oitava|nove|nono|nona|dez|decimo|decima|onze|doze)$/
+  );
+  if (spokenMatch) return SPOKEN_PT_NUMBERS[spokenMatch[1]] ?? null;
+  return null;
+}
+
+  // 0b. Handle numbered selection (digits or spoken PT-BR like "opção cinco") or vague/triage reply when awaiting service choice
   if (ctx.awaiting === 'select_service' && !asksServicesCatalog) {
-    const numMatch = norm.match(/^(?:(?:quero\s+a\s+|a\s+)?(?:opcao|numero|item)\s+)?(\d{1,2})\.?$/);
-    const pickedOpt = numMatch
-      ? ctx.presentedOptions.find((o) => o.index === Number(numMatch[1]) && o.type === 'service')
-      : undefined;
+    const pickedNum = parseOptionNumber(norm);
+    const pickedOpt =
+      pickedNum !== null
+        ? ctx.presentedOptions.find((o) => o.index === pickedNum && o.type === 'service')
+        : undefined;
     const generalTriageSvc =
       services.find((s) => {
         const n = normalizeText(s.name);
@@ -530,6 +740,14 @@ export async function generateAgentReply(params: {
         : matchedService;
 
     if (chosenSvc) {
+      if (pickedOpt?.value?.startsWith('__switch_prof__:')) {
+        const switchedProfId = pickedOpt.value.slice('__switch_prof__:'.length).trim();
+        if (switchedProfId) {
+          ctx.pendingProfessionalId = switchedProfId;
+          const switchedProf = professionals.find((p) => p.id === switchedProfId);
+          if (switchedProf?.unitId) ctx.pendingUnitId = switchedProf.unitId;
+        }
+      }
       ctx.pendingServiceId = chosenSvc.id;
       ctx.pendingServiceName = chosenSvc.name;
       ctx.topic = chosenSvc.name;
@@ -592,6 +810,201 @@ export async function generateAgentReply(params: {
     }
   }
 
+  // Shared helper: register in waitlist preserving the REAL service & professional (NEVER silently fall back to services[0]!)
+  const registerWaitlistFromContext = async (
+    notifyUntilTime?: string | null
+  ): Promise<AIReplyResult | null> => {
+    if (!params.contactPhone) return null;
+    const resolvedSvc =
+      matchedService ??
+      (ctx.pendingServiceId ? services.find((s) => s.id === ctx.pendingServiceId) : undefined) ??
+      (ctx.pendingServiceName
+        ? services.find((s) => normalizeText(s.name) === normalizeText(ctx.pendingServiceName!))
+        : undefined) ??
+      null;
+    const resolvedServiceName =
+      resolvedSvc?.name ?? ctx.pendingServiceName ?? ctx.topic ?? 'Atendimento Geral';
+    const resolvedProfId = matchedProfessional?.id ?? ctx.pendingProfessionalId ?? null;
+    const resolvedProf = resolvedProfId
+      ? professionals.find((p) => p.id === resolvedProfId) ?? null
+      : null;
+    const normalizedLimit = normalizeNotifyUntilTime(notifyUntilTime);
+
+    await addToWaitlist({
+      tenantId: params.tenantId,
+      contactId: params.contactId ?? null,
+      clientName: params.contactName || 'Cliente WhatsApp',
+      clientPhone: params.contactPhone,
+      serviceId: resolvedSvc?.id ?? null,
+      serviceName: resolvedServiceName,
+      professionalId: resolvedProfId,
+      unitId: ctx.pendingUnitId ?? resolvedProf?.unitId ?? null,
+      preferredDate: ctx.pendingDate ?? null,
+      preferredTime: ctx.pendingTime ?? null,
+      notifyUntilTime: normalizedLimit,
+      notes: `Solicitado via WhatsApp: "${params.userMessage}"`,
+    });
+
+    const prefDateBr = ctx.pendingDate ? ctx.pendingDate.split('-').reverse().join('/') : null;
+    const prefLabel =
+      prefDateBr && ctx.pendingTime
+        ? ` (${prefDateBr} às ${ctx.pendingTime})`
+        : prefDateBr
+          ? ` (${prefDateBr})`
+          : '';
+    const profLabel = resolvedProf ? ` com *${resolvedProf.name}*` : '';
+    const notifyLabel = normalizedLimit
+      ? ` — avisos permitidos até às *${normalizedLimit}*`
+      : ' — avisos permitidos em qualquer horário até às *22:00*';
+
+    ctx.awaiting = 'none';
+    ctx.presentedOptions = [];
+
+    return finalize({
+      text: `Prontinho! Cadastrei você na nossa *fila de encaixe* para *${resolvedServiceName}*${profLabel}${prefLabel}${notifyLabel}. Se houver alguma desistência compatível dentro desse horário, eu te aviso por aqui e você terá *1 hora* para confirmar a vaga. Caso eu não envie mensagem, significa que infelizmente não houve encaixe disponível.`,
+      triggeredHandoff: false,
+      includedPixOffer: false,
+      provider: 'schedule-tool',
+    });
+  };
+
+  const askWaitlistNotifyLimit = (): Promise<AIReplyResult> => {
+    ctx.awaiting = 'select_waitlist_notify_limit';
+    ctx.presentedOptions = [];
+    return finalize({
+      text:
+        `Perfeito! Antes de finalizar seu cadastro na *fila de encaixe*, qual o *horário máximo do dia* que posso te enviar mensagem avisando caso surja uma vaga? ⏰\n\n` +
+        `Exemplo: digite *17h*, *18h*, *20h* ou *qualquer horário* _(nunca enviamos avisos após as 22h)_.`,
+      triggeredHandoff: false,
+      includedPixOffer: false,
+      provider: 'schedule-tool',
+    });
+  };
+
+  // 0b-waitlist. Handle guided question for waitlist notification cutoff time (e.g. "até 17h" or "qualquer horário")
+  if (ctx.awaiting === 'select_waitlist_notify_limit') {
+    const wantsAnyTime = /\b(qualquer|sem limite|tanto faz|nao importa|livre|sempre|todos|toda hora)\b/.test(
+      norm
+    );
+    const extractedLimit = normalizeNotifyUntilTime(params.userMessage);
+
+    if (wantsAnyTime || extractedLimit) {
+      const reg = await registerWaitlistFromContext(wantsAnyTime ? null : extractedLimit);
+      if (reg) return reg;
+    }
+
+    if (/\b(cancelar|deixa pra la|nao quero mais|desistir|nao precisa)\b/.test(norm)) {
+      ctx.awaiting = 'none';
+      ctx.presentedOptions = [];
+      return finalize({
+        text: 'Tudo bem! Não finalizei o cadastro na fila de encaixe. Se quiser ver outros horários disponíveis, é só me falar!',
+        triggeredHandoff: false,
+        includedPixOffer: false,
+        provider: 'schedule-tool',
+      });
+    }
+
+    return finalize({
+      text:
+        `Não consegui identificar o horário limite. Pode me informar até que horas posso te avisar caso abra uma vaga de encaixe?\n` +
+        `Exemplo: *17h*, *18:30*, *20h* ou *qualquer horário*.`,
+      triggeredHandoff: false,
+      includedPixOffer: false,
+      provider: 'schedule-tool',
+    });
+  }
+
+  // 0c. Handle dedicated waitlist confirmation state (numbered options 1/2/3 + "Sim" -> join waitlist!)
+  if (ctx.awaiting === 'confirm_waitlist') {
+    const pickedWaitlistNum = parseOptionNumber(norm);
+    const pickedWaitlistOpt =
+      pickedWaitlistNum !== null
+        ? ctx.presentedOptions.find((o) => o.index === pickedWaitlistNum && o.type === 'action')
+        : undefined;
+
+    const wantsJoinWaitlist =
+      pickedWaitlistOpt?.value === 'join_waitlist' ||
+      isAffirmativeResponse(norm) ||
+      /\b(fila|encaixe|encaixar|espera|desistencia|entrar)\b/.test(norm);
+
+    if (wantsJoinWaitlist) {
+      if (!params.contactPhone) {
+        ctx.awaiting = 'none';
+      } else {
+        const inlineLimit = normalizeNotifyUntilTime(params.userMessage);
+        if (inlineLimit && /\b(ate|avisa|avisar|mandar|receber|notifica)\b/.test(norm)) {
+          const reg = await registerWaitlistFromContext(inlineLimit);
+          if (reg) return reg;
+        }
+        return askWaitlistNotifyLimit();
+      }
+    }
+
+    if (pickedWaitlistOpt?.value === 'pick_same_day_slot' && ctx.pendingDate) {
+      ctx.pendingTime = null;
+      ctx.awaiting = 'select_date_or_slot';
+      ctx.presentedOptions = [];
+      const sameDayRes = await handleAIScheduleTool({
+        tenantId: params.tenantId,
+        tenantName,
+        agentName: rawAgentName,
+        userMessage: `ver horários disponíveis dia ${ctx.pendingDate}`,
+        ctx,
+        contactId: params.contactId,
+        contactName: params.contactName,
+        contactPhone: params.contactPhone,
+      });
+      if (sameDayRes.handled && sameDayRes.replyText) {
+        ctx.stage = 'scheduling';
+        return finalize({
+          text: sameDayRes.replyText,
+          triggeredHandoff: Boolean(sameDayRes.triggeredHandoff),
+          includedPixOffer: false,
+          scheduleAction: sameDayRes.actionType,
+          appointmentId: sameDayRes.appointmentId,
+          provider: 'schedule-tool',
+        });
+      }
+    }
+
+    const wantsOtherDate =
+      pickedWaitlistOpt?.value === 'other_date' ||
+      /\b(outra data|outro dia|outras datas|nao|não|proximo|proxima|outro horario)\b/.test(norm);
+
+    if (wantsOtherDate) {
+      ctx.pendingDate = null;
+      ctx.pendingTime = null;
+      ctx.awaiting = 'select_date_or_slot';
+      ctx.presentedOptions = [];
+      const otherDateRes = await handleAIScheduleTool({
+        tenantId: params.tenantId,
+        tenantName,
+        agentName: rawAgentName,
+        userMessage: 'ver próximos horários disponíveis',
+        ctx,
+        contactId: params.contactId,
+        contactName: params.contactName,
+        contactPhone: params.contactPhone,
+      });
+      if (otherDateRes.handled && otherDateRes.replyText) {
+        ctx.stage = 'scheduling';
+        return finalize({
+          text: otherDateRes.replyText,
+          triggeredHandoff: Boolean(otherDateRes.triggeredHandoff),
+          includedPixOffer: false,
+          scheduleAction: otherDateRes.actionType,
+          appointmentId: otherDateRes.appointmentId,
+          provider: 'schedule-tool',
+        });
+      }
+    }
+
+    // If customer typed a specific time/date directly (e.g., "14:00" or "dia 15"), exit confirm_waitlist and let schedule tool handle it
+    ctx.awaiting = 'select_date_or_slot';
+    ctx.presentedOptions = [];
+    isScheduleMsg = isScheduleIntentMessage(params.userMessage, ctx);
+  }
+
   // 1. IMMEDIATE HUMAN HANDOFF ON FRUSTRATION OR EXPLICIT HUMAN REQUEST
   if (isFrustrated && handoffOnFrustration) {
     ctx.stage = 'handoff';
@@ -608,70 +1021,21 @@ export async function generateAgentReply(params: {
     });
   }
 
-  // 1a. ACTIVE WAITLIST OFFER OR REMINDER CONFIRMATION REPLY (ONLY when idle — never hijack numbered menu options!)
-  if (ctx.awaiting === 'none') {
-    const waitlistReply = await handleWaitlistOfferReply({
-      tenantId: params.tenantId,
-      contactId: params.contactId,
-      contactPhone: params.contactPhone,
-      userMessage: params.userMessage,
-    });
-    if (waitlistReply.handled && waitlistReply.replyText) {
-      return finalize({
-        text: waitlistReply.replyText,
-        triggeredHandoff: false,
-        includedPixOffer: false,
-        appointmentId: waitlistReply.appointmentId,
-        provider: 'schedule-tool',
-      });
-    }
+  // (Waitlist offer & reminder confirmation replies are now prioritized in block 0 above.)
 
-    const reminderReply = await handleReminderConfirmationReply({
-      tenantId: params.tenantId,
-      contactId: params.contactId,
-      contactPhone: params.contactPhone,
-      userMessage: params.userMessage,
-    });
-    if (reminderReply.handled && reminderReply.replyText) {
-      if (reminderReply.action === 'RESCHEDULE_REQUESTED') {
-        ctx.stage = 'scheduling';
-        ctx.awaiting = 'select_date_or_slot';
-      }
-      return finalize({
-        text: reminderReply.replyText,
-        triggeredHandoff: false,
-        includedPixOffer: false,
-        appointmentId: reminderReply.appointmentId,
-        provider: 'schedule-tool',
-      });
-    }
-  }
-
-  // 1a-bis. EXPLICIT WAITLIST REGISTRATION ("encaixe", "lista de espera")
+  // 1a-bis. EXPLICIT WAITLIST REGISTRATION ("encaixe", "encaixar", "lista de espera")
   if (
-    /\b(lista de espera|fila de espera|encaixe|me avise se abrir|avisa se abrir|desistencia)\b/.test(
+    /\b(lista de espera|fila de espera|fila de encaixe|encaixe|encaixar|me avise se abrir|avisa se abrir|desistencia|entrar na fila)\b/.test(
       norm
     )
   ) {
-    const svc = matchedService ?? (ctx.pendingServiceId ? services.find((s) => s.id === ctx.pendingServiceId) : null) ?? services[0];
     if (params.contactPhone) {
-      await addToWaitlist({
-        tenantId: params.tenantId,
-        contactId: params.contactId ?? null,
-        clientName: params.contactName || 'Cliente WhatsApp',
-        clientPhone: params.contactPhone,
-        serviceId: svc?.id ?? null,
-        serviceName: svc?.name ?? 'Atendimento Geral',
-        professionalId: matchedProfessional?.id ?? ctx.pendingProfessionalId ?? null,
-        unitId: ctx.pendingUnitId ?? null,
-        notes: `Solicitado via WhatsApp: "${params.userMessage}"`,
-      });
-      return finalize({
-        text: `Prontinho! Cadastrei você na nossa *lista de espera inteligente* para *${svc?.name ?? 'atendimento'}*. Assim que surgir uma desistência ou horário de encaixe, eu te aviso imediatamente por aqui!`,
-        triggeredHandoff: false,
-        includedPixOffer: false,
-        provider: 'schedule-tool',
-      });
+      const inlineLimit = normalizeNotifyUntilTime(params.userMessage);
+      if (inlineLimit && /\b(ate|avisa|avisar|mandar|receber|notifica)\b/.test(norm)) {
+        const reg = await registerWaitlistFromContext(inlineLimit);
+        if (reg) return reg;
+      }
+      return askWaitlistNotifyLimit();
     }
   }
 

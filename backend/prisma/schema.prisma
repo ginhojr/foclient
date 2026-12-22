@@ -603,6 +603,7 @@ model AppointmentNotification {
   status              AppointmentNotificationStatus @default(PENDING)
   recipientPhone      String                        @map("recipient_phone")
   messagePreview      String                        @map("message_preview") @db.Text
+  externalMessageId   String?                       @map("external_message_id")
   errorMessage        String?                       @map("error_message")
   dedupeKey           String                        @unique @map("dedupe_key")
   createdAt           DateTime                      @default(now()) @map("created_at")
@@ -611,6 +612,7 @@ model AppointmentNotification {
   appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
 
   @@index([tenantId])
+  @@index([tenantId, externalMessageId])
   @@index([status, scheduledFor])
   @@map("appointment_notifications")
 }
@@ -673,6 +675,7 @@ model WaitlistEntry {
   preferredDate   String?  @map("preferred_date") // YYYY-MM-DD
   preferredPeriod String   @default("QUALQUER") @map("preferred_period") // MANHA | TARDE | QUALQUER
   preferredTime   String?  @map("preferred_time") // HH:mm
+  notifyUntilTime String?  @map("notify_until_time") // HH:mm (horário limite para receber avisos de encaixe)
   unitId          String?  @map("unit_id") @db.Uuid
   professionalId  String?  @map("professional_id") @db.Uuid
   notes           String   @default("")

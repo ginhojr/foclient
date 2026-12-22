@@ -890,6 +890,7 @@ export async function scheduleRoutes(app: FastifyInstance): Promise<void> {
         preferredDate: z.string().nullable().optional(),
         preferredPeriod: z.string().nullable().optional(),
         preferredTime: z.string().nullable().optional(),
+        notifyUntilTime: z.string().nullable().optional(),
         priority: z.number().int().min(0).max(10).optional(),
         notes: z.string().nullable().optional(),
       });

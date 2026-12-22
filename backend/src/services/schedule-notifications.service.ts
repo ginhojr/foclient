@@ -9,6 +9,7 @@ import {
 } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { whatsAppManager } from '../providers/whatsapp/WhatsAppManager';
+import { processExpiredWaitlistOffers } from './waitlist.service';
 
 type AppointmentWithRelations = Appointment & {
   contact?: Contact | null;
@@ -123,6 +124,25 @@ function buildNotificationText(params: {
         reminderOffsetMinutes,
         reminderOffsetHours,
       });
+      const totalMins =
+        reminderOffsetMinutes ??
+        (reminderOffsetHours != null ? reminderOffsetHours * 60 : 120);
+      const isShortNoticeReminder = totalMins <= 360; // <= 6h (ex.: 2h antes) -> aviso informativo com 2 opções
+
+      if (isShortNoticeReminder) {
+        return (
+          `⏰ *Aviso de Agendamento — ${tenantName}*\n` +
+          `Olá, ${appointment.clientName}! Passando para lembrar que seu atendimento será em aproximadamente *${offsetLabel}*:\n` +
+          `📌 Serviço: *${appointment.serviceName}*\n` +
+          `📅 Data: *${dateStr}* às *${timeStr}*` +
+          `${profLine}${unitLine}\n\n` +
+          `Caso ocorra algum imprevisto, responda com o número da opção:\n` +
+          `1. Não poderei comparecer (cancelar)\n` +
+          `2. Solicitar reagendamento\n\n` +
+          `_(Se tiver mais de um agendamento, basta responder *citando esta mensagem*.)_`
+        );
+      }
+
       return (
         `⏰ *Lembrete de Agendamento — ${tenantName}*\n` +
         `Olá, ${appointment.clientName}! Lembramos que seu atendimento será em aproximadamente *${offsetLabel}*:\n` +
@@ -132,7 +152,8 @@ function buildNotificationText(params: {
         `Por favor, confirme respondendo com o número da opção:\n` +
         `1. Confirmar presença\n` +
         `2. Não poderei comparecer\n` +
-        `3. Solicitar reagendamento`
+        `3. Solicitar reagendamento\n\n` +
+        `_(Se tiver mais de um agendamento, basta responder *citando esta mensagem*.)_`
       );
     }
     case 'UPDATE':
@@ -201,6 +222,7 @@ async function dispatchSingleNotification(notificationId: string): Promise<void>
       data: {
         status: isActuallyDelivered ? 'SENT' : 'FAILED',
         sentAt: isActuallyDelivered ? new Date() : null,
+        externalMessageId: isActuallyDelivered && result.externalId ? result.externalId : null,
         errorMessage: isActuallyDelivered
           ? null
           : 'WhatsApp desconectado no momento do disparo (registrado para auditoria).',
@@ -494,6 +516,9 @@ export function startReminderScheduler(): void {
   reminderInterval = setInterval(() => {
     processDueReminders().catch((err) =>
       console.error('[ReminderScheduler] Erro ao processar lembretes:', err)
+    );
+    processExpiredWaitlistOffers().catch((err) =>
+      console.error('[WaitlistScheduler] Erro ao expirar/repassar ofertas de encaixe:', err)
     );
   }, 60 * 1000);
 }

@@ -579,7 +579,7 @@ export async function handleAIScheduleTool(params: {
         .trim()
         .split(/\s+/)
         .filter((t) => t.length > 2);
-      return tokens.some((t) => norm.includes(t));
+      return tokens.some((t) => new RegExp(`\\b${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(norm));
     });
 
   const explicitProfInAll = findProfByName(professionals);
@@ -715,18 +715,30 @@ export async function handleAIScheduleTool(params: {
     : professionals;
   const eligibleProfs = compatibleProfessionals.length > 0 ? compatibleProfessionals : professionals;
 
-  // If customer explicitly asked for a real professional who does NOT perform matchedService,
+  const pendingProfInAll = ctx.pendingProfessionalId
+    ? professionals.find((p) => p.id === ctx.pendingProfessionalId)
+    : undefined;
+  const requestedProf = explicitProfInAll ?? pendingProfInAll;
+  const allowsSwitchingProf =
+    !explicitProfInAll &&
+    /\b(manter|outro profissional|outro medico|outro dentista|qualquer profissional|qualquer um|pode ser outro|com o outro|com a outra)\b/.test(
+      norm
+    );
+
+  // If customer explicitly asked for (or previously selected) a real professional who does NOT perform matchedService,
   // NEVER silently override them with another doctor! Explain clearly and let them choose.
   if (
-    explicitProfInAll &&
+    requestedProf &&
     matchedService &&
-    !eligibleProfs.some((p) => p.id === explicitProfInAll.id) &&
+    !eligibleProfs.some((p) => p.id === requestedProf.id) &&
+    !allowsSwitchingProf &&
     !isCancel &&
     !isListMyAppts
   ) {
     const profServices = services.filter(
-      (s) => !explicitProfInAll.serviceIds?.length || explicitProfInAll.serviceIds.includes(s.id)
+      (s) => !requestedProf.serviceIds?.length || requestedProf.serviceIds.includes(s.id)
     );
+    const compatibleDoc = eligibleProfs[0];
     const profOpts: PresentedOption[] = profServices.map((s, idx) => ({
       index: idx + 1,
       type: 'service',
@@ -734,35 +746,50 @@ export async function handleAIScheduleTool(params: {
       serviceId: s.id,
       serviceName: s.name,
     }));
+    if (compatibleDoc) {
+      profOpts.push({
+        index: profServices.length + 1,
+        type: 'service',
+        label: `Manter ${matchedService.name} com ${compatibleDoc.name}`,
+        serviceId: matchedService.id,
+        serviceName: matchedService.name,
+        value: `__switch_prof__:${compatibleDoc.id}`,
+      });
+    }
     const preDate = extractDateFromMessage(norm);
     const preTime = extractTimeFromMessage(norm);
     if (preDate) ctx.pendingDate = preDate;
     if (preTime) ctx.pendingTime = preTime;
-    ctx.pendingProfessionalId = explicitProfInAll.id;
-    if (explicitProfInAll.unitId) ctx.pendingUnitId = explicitProfInAll.unitId;
+    ctx.pendingProfessionalId = requestedProf.id;
+    if (requestedProf.unitId) ctx.pendingUnitId = requestedProf.unitId;
     ctx.presentedOptions = profOpts;
     ctx.awaiting = 'select_service';
 
-    const compatibleDoc = eligibleProfs[0];
     const svcList = profServices.map((s, idx) => `${idx + 1}. *${s.name}*`).join('\n');
+    const switchOptionLine = compatibleDoc
+      ? `\n${profServices.length + 1}. Manter *${matchedService.name}* com *${compatibleDoc.name}*`
+      : '';
     return {
       handled: true,
       actionType: 'AWAITING_TIME_CHOICE',
       replyText:
-        `O(a) *${explicitProfInAll.name}* não realiza o procedimento *${matchedService.name}*` +
+        `O(a) *${requestedProf.name}* não realiza o procedimento *${matchedService.name}*` +
         (compatibleDoc ? ` (esse procedimento é feito por *${compatibleDoc.name}*)` : '') +
-        `.\n\nCom *${explicitProfInAll.name}*, podemos agendar:\n${svcList}\n\n` +
-        `Qual número você prefere agendar com *${explicitProfInAll.name}*, ou prefere manter *${matchedService.name}*${compatibleDoc ? ` com *${compatibleDoc.name}*` : ''}?`,
+        `.\n\nEscolha uma opção pelo número:\n${svcList}${switchOptionLine}`,
     };
   }
 
-  const explicitProf = findProfByName(eligibleProfs);
-  const pendingProf = ctx.pendingProfessionalId
-    ? eligibleProfs.find((p) => p.id === ctx.pendingProfessionalId)
-    : undefined;
-  const matchedProfessional = explicitProf ?? pendingProf ?? eligibleProfs[0] ?? null;
+  if (allowsSwitchingProf && requestedProf && !eligibleProfs.some((p) => p.id === requestedProf.id)) {
+    ctx.pendingProfessionalId = null;
+  }
 
-  const explicitUnit = units.find((u) => {
+  const wantsOtherUnit =
+    units.length > 1 &&
+    /\b(outra unidade|outro consultorio|outra clinica|outra filial|na outra|em outra unidade|outra loja)\b/.test(
+      norm
+    );
+
+  const explicitUnitByName = units.find((u) => {
     const uNorm = normalizeText(u.name);
     const tokens = uNorm
       .replace(/\b(unidade|escritorio)\b/g, '')
@@ -771,11 +798,53 @@ export async function handleAIScheduleTool(params: {
       .filter((t) => t.length > 2);
     return tokens.some((t) => norm.includes(t));
   });
+
   const pendingUnit = ctx.pendingUnitId ? units.find((u) => u.id === ctx.pendingUnitId) : undefined;
+  const switchedOtherUnit = wantsOtherUnit
+    ? units.find((u) => u.id !== pendingUnit?.id) ?? units[0]
+    : undefined;
+  const explicitUnit = explicitUnitByName ?? switchedOtherUnit;
+
+  const explicitProf = findProfByName(eligibleProfs);
+
+  // Se o cliente escolheu explicitamente uma unidade (ou pediu "outra unidade"),
+  // filtramos profissionais dessa unidade para não misturar profissional de Moema com Unidade Jardins!
+  const unitScopedProfs = explicitUnit
+    ? eligibleProfs.filter((p) => p.unitId === explicitUnit.id)
+    : eligibleProfs;
+
+  if (explicitUnit && !explicitProf && matchedService && unitScopedProfs.length === 0 && eligibleProfs.length > 0) {
+    const altUnit = units.find((u) => u.id === eligibleProfs[0].unitId);
+    const requestedDateForNotice = extractDateFromMessage(norm) ?? ctx.pendingDate;
+    const requestedTimeForNotice = extractTimeFromMessage(norm) ?? ctx.pendingTime;
+    const whenLabel =
+      requestedDateForNotice && requestedTimeForNotice
+        ? ` para *${formatDateBrFromISO(requestedDateForNotice)}* às *${requestedTimeForNotice}*`
+        : requestedDateForNotice
+          ? ` para *${formatDateBrFromISO(requestedDateForNotice)}*`
+          : '';
+    return {
+      handled: true,
+      actionType: 'AVAILABILITY_CHECKED',
+      replyText:
+        `Verifiquei na *${explicitUnit.name}*${whenLabel}, mas o procedimento *${matchedService.name}* não é realizado nessa unidade` +
+        (altUnit
+          ? ` — ele é atendido por *${eligibleProfs[0].name}* na *${altUnit.name}*`
+          : '') +
+        `.\n\nVocê prefere ver outros horários na *${altUnit?.name ?? 'unidade disponível'}*, escolher outro serviço ou entrar na *fila de encaixe*?`,
+    };
+  }
+
+  const effectiveEligibleProfs = unitScopedProfs.length > 0 ? unitScopedProfs : eligibleProfs;
+  const pendingProf = ctx.pendingProfessionalId
+    ? effectiveEligibleProfs.find((p) => p.id === ctx.pendingProfessionalId)
+    : undefined;
+  const matchedProfessional = explicitProf ?? pendingProf ?? effectiveEligibleProfs[0] ?? null;
+
   const matchedUnit =
     explicitUnit ??
-    pendingUnit ??
     units.find((u) => u.id === matchedProfessional?.unitId) ??
+    pendingUnit ??
     units[0] ??
     null;
 
@@ -831,6 +900,16 @@ export async function handleAIScheduleTool(params: {
 
   let dateStr = chosenOption?.date ?? extractDateFromMessage(norm);
   let timeStr = chosenOption?.time ?? extractTimeFromMessage(norm);
+
+  // Ao trocar de unidade ("outra unidade" ou unidade explícita), preserva a data e o horário que o cliente estava buscando!
+  if ((wantsOtherUnit || explicitUnitByName) && !chosenOption) {
+    if (!dateStr && ctx.pendingDate) {
+      dateStr = ctx.pendingDate;
+    }
+    if (!timeStr && ctx.pendingTime) {
+      timeStr = ctx.pendingTime;
+    }
+  }
 
   // Check if there are MULTIPLE distinct dates in presentedOptions
   const distinctPresentedDates = Array.from(
@@ -1248,15 +1327,10 @@ export async function handleAIScheduleTool(params: {
     };
   }
 
-  // 4. DATE + TIME CHOSEN -> PRESENT COMPLETE SUMMARY BEFORE CONFIRMING IN DB!
-  const hasDateAndTimeForBooking =
-    Boolean(dateStr) &&
-    Boolean(timeStr) &&
-    (Boolean(chosenOption) ||
-      ctx.awaiting === 'select_date_or_slot' ||
-      norm.includes('agendar') ||
-      norm.includes('marcar') ||
-      isReserveIntent(norm));
+  // 4. DATE + TIME CHOSEN OR EXPLICITLY CHECKED -> VALIDATE REAL AVAILABILITY FIRST!
+  // Sempre que o cliente informar data + horário (mesmo perguntando "tem às 17h?" ou "ver na outra unidade às 17h"),
+  // validamos o horário exato para dar feedback transparente se estiver ocupado ou confirmar se estiver livre.
+  const hasDateAndTimeForBooking = Boolean(dateStr) && Boolean(timeStr);
 
   if (hasDateAndTimeForBooking && dateStr && timeStr) {
     // Pre-validate real availability BEFORE presenting summary so we never summarize an unavailable slot!
@@ -1270,18 +1344,86 @@ export async function handleAIScheduleTool(params: {
     const isSlotFree = avail.slots.some((s) => s.label === timeStr);
 
     if (!avail.isOpen || !isSlotFree) {
-      const alts = avail.slots.slice(0, 4).map((s) => s.label).join(', ');
+      const altSlots = avail.slots.slice(0, 4);
+      const alts = altSlots.map((s) => s.label).join(', ');
+      const dateBr = formatDateBrFromISO(dateStr);
       ctx.pendingDate = dateStr;
-      ctx.pendingTime = null;
-      ctx.awaiting = 'select_date_or_slot';
+      ctx.pendingTime = timeStr;
+      if (matchedService) {
+        ctx.pendingServiceId = matchedService.id;
+        ctx.pendingServiceName = matchedService.name;
+      }
+      if (matchedProfessional) {
+        ctx.pendingProfessionalId = matchedProfessional.id;
+      }
+      if (matchedUnit) {
+        ctx.pendingUnitId = matchedUnit.id;
+      }
+      ctx.awaiting = 'confirm_waitlist';
+      const waitlistOpts: PresentedOption[] = [
+        {
+          index: 1,
+          type: 'action',
+          label: `Entrar na fila de encaixe (${dateBr} às ${timeStr})`,
+          date: dateStr,
+          time: timeStr,
+          value: 'join_waitlist',
+        },
+      ];
+      if (altSlots.length > 0) {
+        waitlistOpts.push(
+          {
+            index: 2,
+            type: 'action',
+            label: `Escolher outro horário em ${dateBr} (${alts})`,
+            date: dateStr,
+            value: 'pick_same_day_slot',
+          },
+          {
+            index: 3,
+            type: 'action',
+            label: 'Consultar outra data',
+            value: 'other_date',
+          }
+        );
+      } else {
+        waitlistOpts.push({
+          index: 2,
+          type: 'action',
+          label: 'Consultar outra data',
+          value: 'other_date',
+        });
+      }
+      ctx.presentedOptions = waitlistOpts;
+
+      const optionsText =
+        altSlots.length > 0
+          ? `1. Entrar na *fila de encaixe* para *${dateBr} às ${timeStr}*\n` +
+            `2. Ver/escolher outro horário livre em *${dateBr}* (${alts})\n` +
+            `3. Consultar outra data`
+          : `1. Entrar na *fila de encaixe* para *${dateBr} às ${timeStr}*\n` +
+            `2. Consultar outra data`;
+
+      const otherUnitHint =
+        !wantsOtherUnit && units.length > 1
+          ? ` Se preferir, também posso verificar na *outra unidade*.`
+          : '';
+      const unitContextLabel = matchedUnit ? ` na *${matchedUnit.name}*` : '';
+      const unavailableLead = wantsOtherUnit
+        ? `Verifiquei também${unitContextLabel} para *${dateBr}* às *${timeStr}*, mas infelizmente também não temos vaga livre nesse horário${matchedProfessional ? ` com *${matchedProfessional.name}*` : ''}.`
+        : `Infelizmente o horário das *${timeStr}* em *${dateBr}* não está disponível${unitContextLabel}${matchedProfessional ? ` com *${matchedProfessional.name}*` : ''}.`;
+
       return {
         handled: true,
         actionType: 'CONFLICT_ALTERNATIVES',
         replyText:
-          `O horário das *${timeStr}* em *${formatDateBrFromISO(dateStr)}* não está disponível.` +
+          `${unavailableLead}` +
           (alts
-            ? ` Para esse mesmo dia, tenho livre: *${alts}*. Qual prefere?`
-            : ` Não encontrei outros horários livres nesse dia. Gostaria de ver outra data?`),
+            ? `\n\nPara esse mesmo dia${unitContextLabel}, tenho livre: *${alts}*.`
+            : `\n\nNão encontrei outros horários livres nesse dia${unitContextLabel}.`) +
+          `${otherUnitHint}\n\nSe esse for o único horário bom para você, posso colocar seu nome na *fila de encaixe*: caso haja desistência, eu te aviso por aqui (respeitando seu horário limite de aviso) com *1 hora* para você confirmar.` +
+          `\n\nO que você prefere?\n${optionsText}\n\n` +
+          `Responda com o *número* da opção${alts ? ' (ou informe direto um dos horários livres acima)' : ''}.`,
       };
     }
 

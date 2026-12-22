@@ -9,6 +9,7 @@ interface WaitlistEntryItem {
   serviceName: string;
   preferredDate?: string | null;
   preferredPeriod: string;
+  notifyUntilTime?: string | null;
   priority: number;
   status: string;
   notes: string;
@@ -38,6 +39,7 @@ export function WaitlistPanel({
   const [clientPhone, setClientPhone] = useState('');
   const [serviceId, setServiceId] = useState('');
   const [preferredPeriod, setPreferredPeriod] = useState('QUALQUER');
+  const [notifyUntilTime, setNotifyUntilTime] = useState('');
   const [priority, setPriority] = useState(1);
 
   const loadWaitlist = async () => {
@@ -67,10 +69,12 @@ export function WaitlistPanel({
       serviceId: svc?.id || null,
       serviceName: svc?.name || 'Atendimento Geral',
       preferredPeriod,
+      notifyUntilTime: notifyUntilTime.trim() || null,
       priority,
     });
     setClientName('');
     setClientPhone('');
+    setNotifyUntilTime('');
     await loadWaitlist();
   };
 
@@ -115,7 +119,7 @@ export function WaitlistPanel({
       {/* Add Form */}
       <form
         onSubmit={handleAdd}
-        className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 grid grid-cols-1 md:grid-cols-6 gap-3"
+        className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 grid grid-cols-1 md:grid-cols-7 gap-3"
       >
         <input
           value={clientName}
@@ -152,6 +156,14 @@ export function WaitlistPanel({
           <option value="MANHA">Manhã</option>
           <option value="TARDE">Tarde</option>
         </select>
+        <input
+          type="time"
+          value={notifyUntilTime}
+          onChange={(e) => setNotifyUntilTime(e.target.value)}
+          title="Horário limite para receber avisos de encaixe (vazio = até 22h)"
+          aria-label="Avisar até"
+          className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs"
+        />
         <input
           type="number"
           min={0}
@@ -195,7 +207,8 @@ export function WaitlistPanel({
                 </div>
                 <div className="text-xs text-slate-500">
                   Serviço: <strong>{entry.serviceName}</strong> · Período: {entry.preferredPeriod} ·
-                  Prioridade: {entry.priority}
+                  Avisar até: <strong>{entry.notifyUntilTime || '22:00'}</strong> · Prioridade:{' '}
+                  {entry.priority}
                 </div>
               </div>
               <div className="flex items-center gap-2">

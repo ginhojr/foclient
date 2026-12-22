@@ -15,6 +15,9 @@ export type AwaitingState =
   | 'select_service'
   | 'select_date_or_slot'
   | 'confirm_booking'
+  | 'confirm_waitlist'
+  | 'select_waitlist_notify_limit'
+  | 'select_reminder_disambiguation'
   | 'confirm_handoff';
 
 export interface PresentedOption {
