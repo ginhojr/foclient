@@ -166,8 +166,25 @@ function buildIsoBrazil(dateStr: string, hhmm: string): string {
   return `${dateStr}T${hhmm}:00-03:00`;
 }
 
+function summarizeHoursCompact(hours?: Record<string, DayHoursConfig> | null): string {
+  if (!hours || typeof hours !== 'object') return '';
+  const days = [
+    ['1', 'Seg'],
+    ['2', 'Ter'],
+    ['3', 'Qua'],
+    ['4', 'Qui'],
+    ['5', 'Sex'],
+    ['6', 'Sáb'],
+    ['0', 'Dom'],
+  ] as const;
+  return days
+    .filter(([k]) => hours[k]?.enabled)
+    .map(([k, lbl]) => `${lbl} ${hours[k].open}–${hours[k].close}`)
+    .join(' · ');
+}
+
 export function ScheduleScreen() {
-  const { user, activeTenant, openContactInChat } = useFoclient();
+  const { user, activeTenant, openContactInChat, setActiveScreen } = useFoclient();
   const canManageConfig =
     user?.role === 'SUPER_ADMIN' || user?.role === 'TENANT_ADMIN' || user?.role === 'MANAGER';
 
@@ -1996,32 +2013,74 @@ export function ScheduleScreen() {
 
             {/* Professionals */}
             <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">Profissionais</h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">Profissionais</h3>
+                <button
+                  type="button"
+                  onClick={() => setActiveScreen('onboarding')}
+                  className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  Editar no Onboarding
+                </button>
+              </div>
               <div className="space-y-1.5">
-                {professionals.map((p) => (
-                  <div
-                    key={p.id}
-                    className="flex items-center justify-between px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 text-xs"
-                  >
-                    <div>
-                      <p className="font-semibold">{p.name}</p>
-                      <p className="text-[11px] text-slate-500">
-                        {p.specialty} ·{' '}
-                        {units.find((u) => u.id === p.unitId)?.name || 'Todas unidades'}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await api.deleteScheduleProfessional(p.id);
-                        loadBootstrap();
-                      }}
-                      className="text-slate-400 hover:text-rose-500"
+                {professionals.map((p) => {
+                  const linkedServiceNames =
+                    p.serviceIds && p.serviceIds.length > 0
+                      ? services.filter((s) => p.serviceIds?.includes(s.id)).map((s) => s.name)
+                      : [];
+                  const multiUnitLines =
+                    p.unitSchedules && p.unitSchedules.length > 0
+                      ? p.unitSchedules.map((us) => {
+                          const uName =
+                            us.unit?.name ||
+                            units.find((u) => u.id === us.unitId)?.name ||
+                            'Unidade';
+                          const hSum = summarizeHoursCompact(us.workingHours);
+                          return `${uName}${hSum ? `: ${hSum}` : ''}`;
+                        })
+                      : [];
+
+                  return (
+                    <div
+                      key={p.id}
+                      className="flex items-start justify-between gap-2 px-3 py-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 text-xs"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))}
+                      <div className="space-y-1 min-w-0">
+                        <p className="font-semibold text-slate-900 dark:text-white">{p.name}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {p.specialty}
+                          {multiUnitLines.length === 0
+                            ? ` · ${units.find((u) => u.id === p.unitId)?.name || 'Todas unidades'}`
+                            : ''}
+                        </p>
+                        {linkedServiceNames.length > 0 && (
+                          <p className="text-[10px] text-indigo-600 dark:text-indigo-400 font-medium">
+                            Serviços: {linkedServiceNames.join(', ')}
+                          </p>
+                        )}
+                        {multiUnitLines.length > 0 && (
+                          <div className="space-y-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                            {multiUnitLines.map((line, i) => (
+                              <p key={i}>• {line}</p>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.deleteScheduleProfessional(p.id);
+                          loadBootstrap();
+                        }}
+                        className="text-slate-400 hover:text-rose-500 shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
               <form
                 onSubmit={async (e) => {
@@ -2068,27 +2127,35 @@ export function ScheduleScreen() {
                 Unidades de Atendimento
               </h3>
               <div className="space-y-1.5">
-                {units.map((u) => (
-                  <div
-                    key={u.id}
-                    className="flex items-center justify-between px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 text-xs"
-                  >
-                    <div>
-                      <p className="font-semibold">{u.name}</p>
-                      <p className="text-[11px] text-slate-500">{u.address || 'Sem endereço'}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await api.deleteScheduleUnit(u.id);
-                        loadBootstrap();
-                      }}
-                      className="text-slate-400 hover:text-rose-500"
+                {units.map((u) => {
+                  const unitHoursSummary = summarizeHoursCompact(u.businessHours);
+                  return (
+                    <div
+                      key={u.id}
+                      className="flex items-start justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 text-xs"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))}
+                      <div className="space-y-0.5 min-w-0">
+                        <p className="font-semibold">{u.name}</p>
+                        <p className="text-[11px] text-slate-500">{u.address || 'Sem endereço'}</p>
+                        {unitHoursSummary && (
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                            {unitHoursSummary}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.deleteScheduleUnit(u.id);
+                          loadBootstrap();
+                        }}
+                        className="text-slate-400 hover:text-rose-500 shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
               <form
                 onSubmit={async (e) => {

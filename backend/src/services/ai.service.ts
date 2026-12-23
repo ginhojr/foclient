@@ -1,5 +1,7 @@
-import { HealthInsurance, Professional, ScheduleService, Unit } from '@prisma/client';
+import { HealthInsurance, Professional, ProfessionalUnitSchedule, ScheduleService, Unit } from '@prisma/client';
 import { prisma } from '../lib/prisma';
+import { formatBusinessHoursSummary } from './onboarding.service';
+import { BusinessHoursMap } from './schedule.service';
 import {
   buildReadableAiSummary,
   ConversationAIContext,
@@ -9,6 +11,12 @@ import {
   saveConversationContext,
 } from './conversation-context.service';
 import { generateWithConfiguredLLM } from './llm-provider.service';
+import {
+  buildAIPolicyPromptSection,
+  checkTenantAITokenBudget,
+  getOrCreateAIPolicy,
+  sanitizeAndValidateAIReply,
+} from './ai-policy-guard.service';
 import { detectConfirmedOrderAndPrepareApproval } from './optical.service';
 import {
   handleAIScheduleTool,
@@ -131,12 +139,41 @@ function formatBRL(val: number): string {
 
 function detectSegmentProfile(segment: string): 'clinic' | 'optics' | 'auto' | 'beauty' | 'realestate' | 'general' {
   const s = normalizeText(segment);
-  if (s.includes('odonto') || s.includes('clinic') || s.includes('saude') || s.includes('medic')) return 'clinic';
-  if (s.includes('otic')) return 'optics';
+  if (s.includes('estetic') || s.includes('salao') || s.includes('belez')) return 'beauty';
+  if (s.includes('otic') || s.includes('oculo')) return 'optics';
   if (s.includes('oficina') || s.includes('mecan') || s.includes('auto')) return 'auto';
-  if (s.includes('salao') || s.includes('belez') || s.includes('estetic')) return 'beauty';
+  if (s.includes('odonto') || s.includes('clinic') || s.includes('saude') || s.includes('medic')) return 'clinic';
   if (s.includes('imob')) return 'realestate';
   return 'general';
+}
+
+type ProfessionalWithUnits = Professional & {
+  unitSchedules?: (ProfessionalUnitSchedule & { unit?: Unit | null })[];
+};
+
+function formatProfessionalLocationsAndHours(
+  prof: ProfessionalWithUnits,
+  allUnits: Unit[],
+  fallbackHours?: BusinessHoursMap | null
+): string {
+  const activeUnitSchedules = (prof.unitSchedules ?? []).filter((us) => us.isActive);
+  if (activeUnitSchedules.length > 0) {
+    return activeUnitSchedules
+      .map((us) => {
+        const unitObj = us.unit ?? allUnits.find((u) => u.id === us.unitId);
+        const unitLabel = unitObj ? unitObj.name : 'Unidade';
+        const hoursStr = formatBusinessHoursSummary(us.workingHours as BusinessHoursMap | null);
+        return `${unitLabel} (${hoursStr})`;
+      })
+      .join('; ');
+  }
+  const primaryUnit = allUnits.find((u) => u.id === prof.unitId);
+  const hoursSource =
+    (prof.workingHours as BusinessHoursMap | null) ??
+    (primaryUnit?.businessHours as BusinessHoursMap | null) ??
+    fallbackHours;
+  const hoursStr = formatBusinessHoursSummary(hoursSource);
+  return primaryUnit ? `${primaryUnit.name} (${hoursStr})` : hoursStr;
 }
 
 const CATALOG_STOPWORDS = new Set([
@@ -159,7 +196,7 @@ const CATALOG_STOPWORDS = new Set([
 function matchTenantCatalog(params: {
   tokens: string[];
   services: ScheduleService[];
-  professionals: Professional[];
+  professionals: ProfessionalWithUnits[];
   knowledgeBase: KnowledgeDoc[];
 }) {
   const { tokens, services, professionals, knowledgeBase } = params;
@@ -238,6 +275,12 @@ export async function generateAgentReply(params: {
     }),
     prisma.professional.findMany({
       where: { tenantId: params.tenantId, isActive: true },
+      include: {
+        unitSchedules: {
+          where: { isActive: true },
+          include: { unit: true },
+        },
+      },
       orderBy: { createdAt: 'asc' },
     }),
     prisma.unit.findMany({
@@ -791,6 +834,57 @@ export async function generateAgentReply(params: {
     });
   }
 
+  // 1.9. Deterministic "Quem faz <serviço> (e quais horários tem)?" handler (Zero hallucination, multi-unit aware!)
+  const asksWhoPerformsService =
+    /\b(quem\s+(?:faz|realiza|atende|executa|aplica|cuida)|qual\s+profissional|quais\s+profissionais|com\s+quem\s+(?:faco|posso|fazer|agendo|marco))\b/.test(
+      norm
+    );
+  if (asksWhoPerformsService && matchedService) {
+    const eligibleProfs = professionals.filter(
+      (p) => p.serviceIds.includes(matchedService.id) || p.serviceIds.length === 0
+    );
+    ctx.stage = 'discovery';
+    ctx.pendingServiceId = matchedService.id;
+    ctx.pendingServiceName = matchedService.name;
+    ctx.awaiting = 'confirm_check_availability';
+    if (eligibleProfs.length === 1) {
+      ctx.pendingProfessionalId = eligibleProfs[0].id;
+    }
+
+    const globalHours = (scheduleConfig?.businessHours as BusinessHoursMap | null) ?? null;
+    if (eligibleProfs.length === 0) {
+      return finalize({
+        text: `Trabalhamos com *${matchedService.name}*, mas no momento não há um profissional específico vinculado a esse serviço no cadastro. Deseja que eu chame nossa equipe para confirmar o melhor horário?`,
+        triggeredHandoff: false,
+        includedPixOffer: false,
+        provider: 'humanized-conversational-engine',
+      });
+    }
+
+    const profLines = eligibleProfs
+      .map((p) => {
+        const locAndHours = formatProfessionalLocationsAndHours(p, units, globalHours);
+        return `• *${p.name}* (${p.specialty}) — ${locAndHours}`;
+      })
+      .join('\n');
+
+    const priceLabel = matchedService.requiresInPersonQuote
+      ? 'orçamento presencial'
+      : matchedService.price > 0
+        ? formatBRL(matchedService.price)
+        : 'consulte valor';
+
+    return finalize({
+      text:
+        `Para *${matchedService.name}* (${matchedService.durationMinutes} min · ${priceLabel}), quem realiza o atendimento aqui na ${tenantName}:\n\n` +
+        `${profLines}\n\n` +
+        `Quer que eu consulte os horários livres para agendar?`,
+      triggeredHandoff: false,
+      includedPixOffer: false,
+      provider: 'humanized-conversational-engine',
+    });
+  }
+
   // 2. REAL SHARED SCHEDULE TOOL (Zero hallucination, real DB validation, full state continuity)
   if (isScheduleMsg) {
     const schedResult = await handleAIScheduleTool({
@@ -828,14 +922,23 @@ export async function generateAgentReply(params: {
     });
   }
 
-  // 2c. Professional + Unit verification (never invent where a professional works!)
-  if (matchedProfessional && (asksLocation || norm.includes('atende') || norm.includes('unidade'))) {
-    const profUnit = units.find((u) => u.id === matchedProfessional.unitId);
-    const reply = profUnit
-      ? `Sim! ${matchedProfessional.name} (${matchedProfessional.specialty}) está vinculado(a) à *${profUnit.name}*${profUnit.address ? ` (${profUnit.address})` : ''}. Quer que eu consulte horários disponíveis com ${matchedProfessional.name}?`
-      : `Temos ${matchedProfessional.name} (${matchedProfessional.specialty}) em nossa equipe, mas não tenho a unidade específica confirmada no cadastro. Deseja que eu consulte os horários disponíveis ou fale com nossa equipe?`;
+  // 2c. Professional + Unit verification (never invent where a professional works — supports multi-unit!)
+  if (matchedProfessional && (asksLocation || asksHours || norm.includes('atende') || norm.includes('unidade') || norm.includes('horario'))) {
+    const globalHours = (scheduleConfig?.businessHours as BusinessHoursMap | null) ?? null;
+    const locAndHours = formatProfessionalLocationsAndHours(matchedProfessional, units, globalHours);
+    const profServices =
+      matchedProfessional.serviceIds.length > 0
+        ? services
+            .filter((s) => matchedProfessional.serviceIds.includes(s.id))
+            .map((s) => s.name)
+            .join(', ')
+        : '';
+    const reply =
+      `*${matchedProfessional.name}* (${matchedProfessional.specialty}) atende em: ${locAndHours}.` +
+      (profServices ? `\nServiços realizados: ${profServices}.` : '') +
+      `\nQuer que eu consulte os horários livres com ${matchedProfessional.name}?`;
     ctx.pendingProfessionalId = matchedProfessional.id;
-    ctx.pendingUnitId = profUnit?.id ?? null;
+    ctx.pendingUnitId = matchedProfessional.unitSchedules?.[0]?.unitId ?? matchedProfessional.unitId ?? null;
     ctx.awaiting = 'confirm_check_availability';
     return finalize({
       text: reply,
@@ -902,23 +1005,42 @@ export async function generateAgentReply(params: {
           )
           .join('\n')
       : 'Nenhum serviço cadastrado.';
+  const globalBizHours = (scheduleConfig?.businessHours as BusinessHoursMap | null) ?? null;
   const professionalsContext =
     professionals.length > 0
       ? professionals
           .map((p) => {
-            const pUnit = units.find((u) => u.id === p.unitId)?.name;
+            const pLocHours = formatProfessionalLocationsAndHours(p, units, globalBizHours);
             const pSvcs = p.serviceIds?.length
               ? services
                   .filter((s) => p.serviceIds.includes(s.id))
                   .map((s) => s.name)
                   .join(', ')
               : 'Todos os serviços';
-            return `- ${p.name} (${p.specialty})${pUnit ? ` · ${pUnit}` : ''} | Realiza: ${pSvcs}`;
+            return `- ${p.name} (${p.specialty}) | Locais e horários: ${pLocHours} | Realiza: ${pSvcs}`;
           })
           .join('\n')
       : 'Nenhum profissional cadastrado.';
   const unitsContext =
-    units.length > 0 ? units.map((u) => `- ${u.name}: ${u.address}`).join('\n') : '';
+    units.length > 0
+      ? units
+          .map((u) => {
+            const rawUnitHours = u.businessHours as unknown as BusinessHoursMap | null;
+            const uHours = formatBusinessHoursSummary(
+              rawUnitHours && Object.keys(rawUnitHours).length > 0
+                ? rawUnitHours
+                : globalBizHours
+            );
+            return `- ${u.name}${u.address ? `: ${u.address}` : ''}${u.phone ? ` · Tel: ${u.phone}` : ''} | Horário: ${uHours}`;
+          })
+          .join('\n')
+      : '';
+  const businessProfileRaw = (dbAgent?.businessProfile ?? {}) as Record<string, unknown>;
+  const nicheAnswersRaw = (businessProfileRaw.nicheAnswers ?? {}) as Record<string, unknown>;
+  const businessProfileContext =
+    Object.keys(nicheAnswersRaw).length > 0
+      ? `Perfil do Nicho (${String(businessProfileRaw.nicheLabel || tenantSegment)}): ${JSON.stringify(nicheAnswersRaw)}`
+      : '';
   const insurancesContext =
     insurances.length > 0
       ? insurances
@@ -933,8 +1055,12 @@ export async function generateAgentReply(params: {
     .map((m) => `${m.sender}: ${m.content}`)
     .join('\n');
 
+  const tenantPolicy = await getOrCreateAIPolicy(params.tenantId);
+  const tokenBudget = await checkTenantAITokenBudget(params.tenantId, tenantPolicy);
+
   const llmSystemPrompt = [
     skillBundle.combinedPrompt,
+    buildAIPolicyPromptSection(tenantPolicy),
     `Você é ${shortAgentName}, atendente da ${tenantName} (${tenantSegment}). Tom: ${tone}.`,
     `Instruções da empresa: ${systemPrompt}`,
     ctx.introduced
@@ -944,36 +1070,41 @@ export async function generateAgentReply(params: {
     `Serviços:\n${servicesContext}`,
     `Profissionais:\n${professionalsContext}`,
     unitsContext ? `Unidades:\n${unitsContext}` : '',
+    businessProfileContext,
     insurancesContext ? `Convênios:\n${insurancesContext}` : '',
     `Base RAG:\n${ragContext}`,
   ]
     .filter(Boolean)
     .join('\n\n');
 
-  const llmRes = await generateWithConfiguredLLM({
-    tenantId: params.tenantId,
-    systemPrompt: llmSystemPrompt,
-    userPrompt: `${historyText ? `Histórico:\n${historyText}\n\n` : ''}Nova mensagem do cliente: "${params.userMessage}"`,
-    provider: dbAgent?.llmProvider,
-    model: dbAgent?.llmModel,
-    fallbackProvider: dbAgent?.llmFallbackProvider,
-    fallbackModel: dbAgent?.llmFallbackModel,
-    geminiApiKey: dbAgent?.encryptedApiKey,
-    openRouterApiKey: dbAgent?.encryptedOpenRouterKey,
-    coArenaApiKey: dbAgent?.encryptedCoArenaKey,
-  });
+  const llmRes = tokenBudget.allowed
+    ? await generateWithConfiguredLLM({
+        tenantId: params.tenantId,
+        systemPrompt: llmSystemPrompt,
+        userPrompt: `${historyText ? `Histórico:\n${historyText}\n\n` : ''}Nova mensagem do cliente: "${params.userMessage}"`,
+        provider: dbAgent?.llmProvider,
+        model: dbAgent?.llmModel,
+        fallbackProvider: dbAgent?.llmFallbackProvider,
+        fallbackModel: dbAgent?.llmFallbackModel,
+        geminiApiKey: dbAgent?.encryptedApiKey,
+        openRouterApiKey: dbAgent?.encryptedOpenRouterKey,
+        coArenaApiKey: dbAgent?.encryptedCoArenaKey,
+      })
+    : null;
 
   if (llmRes?.text) {
+    const guarded = sanitizeAndValidateAIReply(tenantPolicy, llmRes.text);
     const llmPromisedHandoff =
+      guarded.triggeredHandoff ||
       /\b(vou transferir|estou transferindo|transferindo seu atendimento|conectando voce|chamar um especialista humano|encaminhar para um atendente humano)\b/i.test(
-        normalizeText(llmRes.text)
+        normalizeText(guarded.safeText)
       );
     if (llmPromisedHandoff) {
       ctx.stage = 'handoff';
       ctx.awaiting = 'none';
     }
     return finalize({
-      text: llmRes.text,
+      text: guarded.safeText,
       triggeredHandoff: llmPromisedHandoff,
       includedPixOffer: wantsPix && generatePixLink,
       matchedSource: matchedDoc?.title,

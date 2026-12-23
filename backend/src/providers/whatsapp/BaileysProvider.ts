@@ -930,7 +930,7 @@ export class BaileysProvider implements IWhatsAppProvider {
     toPhone: string,
     mediaUrl: string,
     caption?: string,
-    mediaType: 'image' | 'document' | 'audio' = 'image'
+    mediaType: 'image' | 'video' | 'document' | 'audio' = 'image'
   ): Promise<SendMessageResult> {
     const rt = this.getOrCreateRuntime(tenantId);
     if (!rt.sock || rt.status !== 'CONNECTED') {

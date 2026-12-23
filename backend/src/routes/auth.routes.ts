@@ -9,6 +9,7 @@ import {
 } from '../lib/jwt';
 import { prisma } from '../lib/prisma';
 import { authenticate, requireRoles } from '../middlewares/auth';
+import { getNicheMeta, resolveBusinessNiche } from '../services/onboarding.service';
 import { serializeFullTenant } from '../services/serializer.service';
 
 const loginSchema = z.object({
@@ -18,7 +19,8 @@ const loginSchema = z.object({
 
 const registerSchema = z.object({
   companyName: z.string().min(2),
-  segment: z.string().optional().default('Comercial & Atendimento'),
+  businessNiche: z.enum(['ODONTOLOGIA', 'ESTETICA', 'OTICA', 'MECANICA']).optional(),
+  segment: z.string().optional(),
   name: z.string().min(2),
   email: z.string().email(),
   password: z.string().min(6),
@@ -142,7 +144,17 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         return reply.status(400).send({ error: 'Dados inválidos no cadastro.', details: parsed.error.flatten() });
       }
 
-      const { companyName, segment, name, email, password } = parsed.data;
+      const { companyName, businessNiche, segment, name, email, password } = parsed.data;
+      const resolvedNiche =
+        businessNiche ?? resolveBusinessNiche(segment) ?? null;
+      if (!resolvedNiche) {
+        return reply.status(400).send({
+          error:
+            'Selecione um segmento válido do MVP: Clínica Odontológica, Clínica de Estética, Ótica ou Oficina Mecânica.',
+        });
+      }
+      const nicheMeta = getNicheMeta(resolvedNiche);
+      const finalSegment = nicheMeta.label;
       const normalizedEmail = email.toLowerCase().trim();
 
       const existingUser = await prisma.user.findUnique({ where: { email: normalizedEmail } });
@@ -162,8 +174,15 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       const tenant = await prisma.tenant.create({
         data: {
           slug,
-          name: companyName,
-          segment,
+          name: companyName.trim(),
+          segment: finalSegment,
+          businessNiche: resolvedNiche,
+          onboardingCompleted: false,
+          onboardingStep: 1,
+          onboardingDraft: {
+            businessNiche: resolvedNiche,
+            companyName: companyName.trim(),
+          },
           plan: 'GROWTH',
           status: 'TRIAL',
           mrr: 397,
@@ -173,9 +192,14 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
           aiAgent: {
             create: {
               name: 'Clara IA',
-              roleTitle: `Especialista Digital — ${companyName}`,
+              roleTitle: `${nicheMeta.agentRoleDefault} — ${companyName.trim()}`,
               tone: 'Consultivo',
-              systemPrompt: `Você é o agente comercial inteligente da ${companyName} (${segment}). Qualifique leads, responda dúvidas com clareza e ofereça pagamento via Pix quando o cliente desejar fechar.`,
+              systemPrompt: `Você é o agente comercial inteligente da ${companyName.trim()} (${finalSegment}). Qualifique leads, responda dúvidas com clareza e consulte sempre os serviços, profissionais e horários reais cadastrados.`,
+              businessProfile: {
+                businessNiche: resolvedNiche,
+                nicheLabel: finalSegment,
+                companyName: companyName.trim(),
+              },
             },
           },
           whatsappInstances: {

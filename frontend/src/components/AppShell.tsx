@@ -10,6 +10,7 @@ import {
   Kanban,
   LayoutDashboard,
   LogOut,
+  Megaphone,
   Menu,
   MessageSquare,
   Moon,
@@ -17,6 +18,7 @@ import {
   Search,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   Sun,
   Truck,
   Users,
@@ -38,6 +40,10 @@ const SCREEN_META: Record<ScreenId, { title: string; subtitle: string }> = {
   schedule: {
     title: 'Agenda Inteligente',
     subtitle: 'Calendário compartilhado em tempo real entre IA, WhatsApp e equipe',
+  },
+  campaigns: {
+    title: 'Campanhas e Automações',
+    subtitle: 'Fluxos visuais determinísticos, indicações, mídia WhatsApp e guardrails de IA',
   },
   optics: {
     title: 'Fornecedores',
@@ -62,6 +68,10 @@ const SCREEN_META: Record<ScreenId, { title: string; subtitle: string }> = {
   billing: {
     title: 'Financeiro & Planos',
     subtitle: 'Consumo da assinatura SaaS e histórico de recebimentos Pix',
+  },
+  onboarding: {
+    title: 'Onboarding & Perfil da Empresa',
+    subtitle: 'Configure nicho, unidades, horários, serviços e equipe sincronizados com a IA',
   },
   'super-admin': {
     title: 'Painel Super Admin',
@@ -120,6 +130,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       badge: metrics.unreadTotal > 0 ? metrics.unreadTotal : undefined,
     },
     { id: 'schedule', label: 'Agenda Inteligente', icon: Calendar },
+    { id: 'campaigns', label: 'Campanhas e Automações', icon: Megaphone },
     {
       id: 'optics',
       label: 'Fornecedores',
@@ -135,6 +146,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       badge: isWaConnected ? 'ON' : isWaQrReady ? 'QR' : undefined,
     },
     { id: 'billing', label: 'Financeiro & Planos', icon: CreditCard },
+    ...(user?.role !== 'AGENT'
+      ? [{ id: 'onboarding' as ScreenId, label: 'Onboarding / Empresa', icon: Sparkles }]
+      : []),
   ];
 
   const handleNavClick = (id: ScreenId) => {

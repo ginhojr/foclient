@@ -2,14 +2,51 @@ import React, { useState } from 'react';
 import {
   Building2,
   CheckCircle2,
+  Eye,
+  HeartPulse,
   KeyRound,
   Lock,
   Mail,
   ShieldCheck,
   Sparkles,
+  Stethoscope,
   User,
+  Wrench,
 } from 'lucide-react';
 import { useFoclient } from '../../context/FoclientContext';
+import { BusinessNiche } from '../../types/foclient';
+
+const MVP_NICHES: {
+  id: BusinessNiche;
+  label: string;
+  subtitle: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  {
+    id: 'ODONTOLOGIA',
+    label: 'Clínica Odontológica',
+    subtitle: 'Dentistas, convênios e retornos',
+    icon: Stethoscope,
+  },
+  {
+    id: 'ESTETICA',
+    label: 'Clínica de Estética',
+    subtitle: 'Procedimentos, pacotes e retoques',
+    icon: HeartPulse,
+  },
+  {
+    id: 'OTICA',
+    label: 'Ótica',
+    subtitle: 'Exame de vista, lentes e receita',
+    icon: Eye,
+  },
+  {
+    id: 'MECANICA',
+    label: 'Oficina Mecânica',
+    subtitle: 'Revisões, óleo e boxes/mecânicos',
+    icon: Wrench,
+  },
+];
 
 const DEMO_ACCOUNTS = [
   {
@@ -44,7 +81,7 @@ export function LoginScreen() {
   const [email, setEmail] = useState('superadmin@foclient.com.br');
   const [password, setPassword] = useState('123456');
   const [companyName, setCompanyName] = useState('');
-  const [segment, setSegment] = useState('Clínica & Saúde');
+  const [businessNiche, setBusinessNiche] = useState<BusinessNiche>('ODONTOLOGIA');
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
 
@@ -55,9 +92,11 @@ export function LoginScreen() {
       if (mode === 'login') {
         await login(email.trim(), password);
       } else {
+        const selectedMeta = MVP_NICHES.find((n) => n.id === businessNiche);
         await registerTenant({
           companyName: companyName.trim(),
-          segment: segment.trim(),
+          businessNiche,
+          segment: selectedMeta?.label || 'Clínica Odontológica',
           name: name.trim(),
           email: email.trim(),
           password,
@@ -197,33 +236,57 @@ export function LoginScreen() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Seu Nome
-                    </label>
-                    <div className="relative">
-                      <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        required
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        placeholder="Seu nome"
-                        className="w-full pl-9 pr-3 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
-                      />
-                    </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Segmento / Profissão *
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {MVP_NICHES.map((item) => {
+                      const Icon = item.icon;
+                      const active = businessNiche === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setBusinessNiche(item.id)}
+                          className={`p-2.5 rounded-xl border text-left transition-all ${
+                            active
+                              ? 'border-indigo-600 bg-indigo-50/80 dark:bg-indigo-950/50 ring-1 ring-indigo-500/30'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-indigo-300'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <Icon
+                              className={`w-3.5 h-3.5 shrink-0 ${
+                                active ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-400'
+                              }`}
+                            />
+                            <span className="text-[11px] font-bold text-slate-900 dark:text-white truncate">
+                              {item.label}
+                            </span>
+                          </div>
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                            {item.subtitle}
+                          </p>
+                        </button>
+                      );
+                    })}
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Segmento
-                    </label>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Seu Nome
+                  </label>
+                  <div className="relative">
+                    <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
-                      value={segment}
-                      onChange={(e) => setSegment(e.target.value)}
-                      placeholder="Ex.: Saúde, Varejo..."
-                      className="w-full px-3 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
+                      required
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="Seu nome completo"
+                      className="w-full pl-9 pr-3 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
                     />
                   </div>
                 </div>

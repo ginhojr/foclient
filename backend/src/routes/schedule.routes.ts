@@ -124,7 +124,13 @@ const unitSchema = z.object({
   name: z.string().min(2),
   address: z.string().optional().default(''),
   phone: z.string().optional().default(''),
+  businessHours: z.record(z.string(), z.any()).nullable().optional(),
   isActive: z.boolean().optional().default(true),
+});
+
+const professionalUnitScheduleSchema = z.object({
+  unitId: z.string().uuid(),
+  workingHours: z.record(z.string(), z.any()),
 });
 
 const professionalSchema = z.object({
@@ -136,6 +142,8 @@ const professionalSchema = z.object({
   color: z.string().optional().default('#4f46e5'),
   maxConcurrent: z.coerce.number().int().min(1).max(20).optional().default(1),
   workingHours: z.record(z.string(), z.any()).nullable().optional(),
+  serviceIds: z.array(z.string().uuid()).optional(),
+  unitSchedules: z.array(professionalUnitScheduleSchema).optional(),
   isActive: z.boolean().optional().default(true),
 });
 
@@ -146,6 +154,7 @@ const serviceSchema = z.object({
   durationMinutes: z.coerce.number().int().min(5).max(480).default(45),
   bufferMinutes: z.coerce.number().int().min(0).max(120).default(10),
   price: z.coerce.number().min(0).default(0),
+  requiresInPersonQuote: z.boolean().optional().default(false),
   deliveryTime: z.string().optional().default(''),
   requirements: z.string().optional().default(''),
   availabilityRules: z.record(z.string(), z.any()).nullable().optional(),
@@ -625,9 +634,52 @@ export async function scheduleRoutes(app: FastifyInstance): Promise<void> {
       if (!parsed.success) return reply.status(400).send({ error: 'Dados da unidade inválidos.' });
 
       const unit = await prisma.unit.create({
-        data: { tenantId: request.tenantId, ...parsed.data },
+        data: {
+          tenantId: request.tenantId,
+          name: parsed.data.name,
+          address: parsed.data.address,
+          phone: parsed.data.phone,
+          isActive: parsed.data.isActive,
+          businessHours: parsed.data.businessHours
+            ? (parsed.data.businessHours as unknown as Prisma.InputJsonValue)
+            : undefined,
+        },
       });
       return reply.status(201).send({ unit });
+    }
+  );
+
+  app.put(
+    '/api/schedule/units/:id',
+    {
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
+      schema: { tags: ['Agenda Inteligente'], summary: 'Atualiza unidade e horários de funcionamento' },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const parsed = unitSchema.partial().safeParse(request.body);
+      if (!parsed.success) return reply.status(400).send({ error: 'Dados da unidade inválidos.' });
+
+      const existing = await prisma.unit.findFirst({ where: { id, tenantId: request.tenantId } });
+      if (!existing) return reply.status(404).send({ error: 'Unidade não encontrada.' });
+
+      const unit = await prisma.unit.update({
+        where: { id: existing.id },
+        data: {
+          ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
+          ...(parsed.data.address !== undefined ? { address: parsed.data.address } : {}),
+          ...(parsed.data.phone !== undefined ? { phone: parsed.data.phone } : {}),
+          ...(parsed.data.isActive !== undefined ? { isActive: parsed.data.isActive } : {}),
+          ...(parsed.data.businessHours !== undefined
+            ? {
+                businessHours: parsed.data.businessHours
+                  ? (parsed.data.businessHours as unknown as Prisma.InputJsonValue)
+                  : Prisma.JsonNull,
+              }
+            : {}),
+        },
+      });
+      return reply.send({ unit });
     }
   );
 
@@ -649,7 +701,7 @@ export async function scheduleRoutes(app: FastifyInstance): Promise<void> {
     '/api/schedule/professionals',
     {
       preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
-      schema: { tags: ['Agenda Inteligente'], summary: 'Cadastra profissional na agenda' },
+      schema: { tags: ['Agenda Inteligente'], summary: 'Cadastra profissional na agenda (com suporte a múltiplas unidades)' },
     },
     async (request, reply) => {
       const parsed = professionalSchema.safeParse(request.body);
@@ -657,16 +709,97 @@ export async function scheduleRoutes(app: FastifyInstance): Promise<void> {
         return reply.status(400).send({ error: 'Dados do profissional inválidos.' });
       }
 
+      const { unitSchedules, serviceIds, workingHours, ...rest } = parsed.data;
+      const primaryUnitId = rest.unitId ?? unitSchedules?.[0]?.unitId ?? null;
+
       const professional = await prisma.professional.create({
         data: {
           tenantId: request.tenantId,
-          ...parsed.data,
-          workingHours: parsed.data.workingHours
-            ? (parsed.data.workingHours as unknown as Prisma.InputJsonValue)
+          ...rest,
+          unitId: primaryUnitId,
+          ...(serviceIds ? { serviceIds } : {}),
+          workingHours: workingHours
+            ? (workingHours as unknown as Prisma.InputJsonValue)
             : Prisma.JsonNull,
+          ...(unitSchedules && unitSchedules.length > 0
+            ? {
+                unitSchedules: {
+                  create: unitSchedules.map((us) => ({
+                    tenantId: request.tenantId,
+                    unitId: us.unitId,
+                    workingHours: us.workingHours as unknown as Prisma.InputJsonValue,
+                    isActive: true,
+                  })),
+                },
+              }
+            : {}),
         },
+        include: { unitSchedules: { where: { isActive: true }, include: { unit: true } } },
       });
       return reply.status(201).send({ professional });
+    }
+  );
+
+  app.put(
+    '/api/schedule/professionals/:id',
+    {
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
+      schema: { tags: ['Agenda Inteligente'], summary: 'Atualiza profissional, serviços e horários por unidade' },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const parsed = professionalSchema.partial().safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Dados do profissional inválidos.' });
+      }
+
+      const existing = await prisma.professional.findFirst({ where: { id, tenantId: request.tenantId } });
+      if (!existing) return reply.status(404).send({ error: 'Profissional não encontrado.' });
+
+      const { unitSchedules, serviceIds, workingHours, ...rest } = parsed.data;
+
+      await prisma.$transaction(async (tx) => {
+        await tx.professional.update({
+          where: { id: existing.id },
+          data: {
+            ...rest,
+            ...(unitSchedules && unitSchedules.length > 0 && rest.unitId === undefined
+              ? { unitId: unitSchedules[0].unitId }
+              : {}),
+            ...(serviceIds !== undefined ? { serviceIds } : {}),
+            ...(workingHours !== undefined
+              ? {
+                  workingHours: workingHours
+                    ? (workingHours as unknown as Prisma.InputJsonValue)
+                    : Prisma.JsonNull,
+                }
+              : {}),
+          },
+        });
+
+        if (unitSchedules) {
+          await tx.professionalUnitSchedule.deleteMany({
+            where: { tenantId: request.tenantId, professionalId: existing.id },
+          });
+          for (const us of unitSchedules) {
+            await tx.professionalUnitSchedule.create({
+              data: {
+                tenantId: request.tenantId,
+                professionalId: existing.id,
+                unitId: us.unitId,
+                workingHours: us.workingHours as unknown as Prisma.InputJsonValue,
+                isActive: true,
+              },
+            });
+          }
+        }
+      });
+
+      const professional = await prisma.professional.findFirst({
+        where: { id: existing.id, tenantId: request.tenantId },
+        include: { unitSchedules: { where: { isActive: true }, include: { unit: true } } },
+      });
+      return reply.send({ professional });
     }
   );
 
@@ -704,6 +837,38 @@ export async function scheduleRoutes(app: FastifyInstance): Promise<void> {
         },
       });
       return reply.status(201).send({ service });
+    }
+  );
+
+  app.put(
+    '/api/schedule/services/:id',
+    {
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
+      schema: { tags: ['Agenda Inteligente'], summary: 'Atualiza serviço da agenda' },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const parsed = serviceSchema.partial().safeParse(request.body);
+      if (!parsed.success) return reply.status(400).send({ error: 'Dados do serviço inválidos.' });
+
+      const existing = await prisma.scheduleService.findFirst({ where: { id, tenantId: request.tenantId } });
+      if (!existing) return reply.status(404).send({ error: 'Serviço não encontrado.' });
+
+      const { availabilityRules, ...rest } = parsed.data;
+      const service = await prisma.scheduleService.update({
+        where: { id: existing.id },
+        data: {
+          ...rest,
+          ...(availabilityRules !== undefined
+            ? {
+                availabilityRules: availabilityRules
+                  ? (availabilityRules as unknown as Prisma.InputJsonValue)
+                  : Prisma.JsonNull,
+              }
+            : {}),
+        },
+      });
+      return reply.send({ service });
     }
   );
 

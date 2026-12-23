@@ -2,13 +2,17 @@ export type ScreenId =
   | 'dashboard'
   | 'inbox'
   | 'schedule'
+  | 'campaigns'
   | 'optics'
   | 'kanban'
   | 'contacts'
   | 'ai-studio'
   | 'channels'
   | 'billing'
+  | 'onboarding'
   | 'super-admin';
+
+export type BusinessNiche = 'ODONTOLOGIA' | 'ESTETICA' | 'OTICA' | 'MECANICA';
 
 export type AppointmentStatus =
   | 'SCHEDULED'
@@ -59,7 +63,16 @@ export interface ScheduleUnit {
   name: string;
   address: string;
   phone: string;
+  businessHours?: Record<string, DayHoursConfig> | null;
   isActive: boolean;
+}
+
+export interface ProfessionalUnitSchedule {
+  id?: string;
+  unitId: string;
+  workingHours: Record<string, DayHoursConfig>;
+  isActive?: boolean;
+  unit?: ScheduleUnit | null;
 }
 
 export interface ScheduleProfessional {
@@ -70,6 +83,9 @@ export interface ScheduleProfessional {
   email: string;
   phone: string;
   color: string;
+  serviceIds?: string[];
+  workingHours?: Record<string, DayHoursConfig> | null;
+  unitSchedules?: ProfessionalUnitSchedule[];
   maxConcurrent: number;
   isActive: boolean;
 }
@@ -77,10 +93,12 @@ export interface ScheduleProfessional {
 export interface ScheduleServiceItem {
   id: string;
   name: string;
+  category?: string;
   description: string;
   durationMinutes: number;
   bufferMinutes: number;
   price: number;
+  requiresInPersonQuote?: boolean;
   color: string;
   isActive: boolean;
 }
@@ -340,6 +358,9 @@ export interface TenantData {
   id: string;
   name: string;
   segment: string;
+  businessNiche?: BusinessNiche | null;
+  onboardingCompleted?: boolean;
+  onboardingStep?: number;
   whatsappNumber: string;
   status: TenantStatus;
   mrr: number;

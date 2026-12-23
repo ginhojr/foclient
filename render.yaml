@@ -1,0 +1,35 @@
+services:
+  - type: web
+    name: foclient-api
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "3333"
+      - key: FRONTEND_URL
+        value: https://foclient.com
+      - key: WHATSAPP_DEFAULT_PROVIDER
+        value: BAILEYS
+      - key: WHATSAPP_SESSIONS_DIR
+        value: /app/.wa_sessions
+      - key: DATABASE_URL
+        sync: false
+      - key: DIRECT_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: ENCRYPTION_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: COARENA_API_KEY
+        sync: false

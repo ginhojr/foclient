@@ -3,12 +3,14 @@ import { AppShell } from './components/AppShell';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { AIAgentStudioScreen } from './components/screens/AIAgentStudioScreen';
 import { BillingScreen } from './components/screens/BillingScreen';
+import { CampaignsScreen } from './components/screens/CampaignsScreen';
 import { ChannelsScreen } from './components/screens/ChannelsScreen';
 import { ContactsScreen } from './components/screens/ContactsScreen';
 import { DashboardScreen } from './components/screens/DashboardScreen';
 import { InboxScreen } from './components/screens/InboxScreen';
 import { KanbanScreen } from './components/screens/KanbanScreen';
 import { LoginScreen } from './components/screens/LoginScreen';
+import { OnboardingWizardScreen } from './components/screens/OnboardingWizardScreen';
 import { OpticsScreen } from './components/screens/OpticsScreen';
 import { ScheduleScreen } from './components/screens/ScheduleScreen';
 import { SuperAdminScreen } from './components/screens/SuperAdminScreen';
@@ -24,6 +26,8 @@ function ActiveScreenRouter() {
       return <InboxScreen />;
     case 'schedule':
       return <ScheduleScreen />;
+    case 'campaigns':
+      return <CampaignsScreen />;
     case 'optics':
       return <OpticsScreen />;
     case 'kanban':
@@ -36,6 +40,8 @@ function ActiveScreenRouter() {
       return <ChannelsScreen />;
     case 'billing':
       return <BillingScreen />;
+    case 'onboarding':
+      return <OnboardingWizardScreen />;
     case 'super-admin':
       return <SuperAdminScreen />;
     default:
@@ -44,7 +50,7 @@ function ActiveScreenRouter() {
 }
 
 function AuthenticatedAppGate() {
-  const { user, authReady } = useFoclient();
+  const { user, authReady, activeTenant } = useFoclient();
 
   if (!authReady) {
     return (
@@ -56,6 +62,11 @@ function AuthenticatedAppGate() {
 
   if (!user) {
     return <LoginScreen />;
+  }
+
+  // Force guided intelligent onboarding immediately after creating a new tenant account
+  if (activeTenant?.onboardingCompleted === false && user.role !== 'AGENT') {
+    return <OnboardingWizardScreen mandatory />;
   }
 
   return (

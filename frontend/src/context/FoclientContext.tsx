@@ -39,11 +39,13 @@ interface FoclientContextValue {
   login: (email: string, password: string) => Promise<void>;
   registerTenant: (payload: {
     companyName: string;
-    segment: string;
+    businessNiche: 'ODONTOLOGIA' | 'ESTETICA' | 'OTICA' | 'MECANICA';
+    segment?: string;
     name: string;
     email: string;
     password: string;
   }) => Promise<void>;
+  refreshWorkspace: (preferredTenantId?: string) => Promise<void>;
   logout: () => void;
 
   // Workspace State
@@ -409,7 +411,8 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
 
   const registerTenant = async (payload: {
     companyName: string;
-    segment: string;
+    businessNiche: 'ODONTOLOGIA' | 'ESTETICA' | 'OTICA' | 'MECANICA';
+    segment?: string;
     name: string;
     email: string;
     password: string;
@@ -420,8 +423,8 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
       setAuthTokens(res.accessToken, res.refreshToken, res.user.tenantId);
       setUser(res.user);
       await loadWorkspaceFromBackend(res.user.tenantId);
-      setActiveScreen('dashboard');
-      showToast(`Empresa "${payload.companyName}" criada no Neon PostgreSQL!`);
+      setActiveScreen('onboarding');
+      showToast(`Empresa "${payload.companyName}" criada! Vamos configurar sua Agenda e IA.`);
     } finally {
       setAuthLoading(false);
     }
@@ -959,6 +962,7 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
         authLoading,
         login,
         registerTenant,
+        refreshWorkspace: loadWorkspaceFromBackend,
         logout,
         tenants,
         activeTenantId,

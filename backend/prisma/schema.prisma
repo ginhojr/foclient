@@ -129,6 +129,10 @@ model Tenant {
   slug                String       @unique
   name                String
   segment             String       @default("Comercial B2B/B2C")
+  businessNiche       String?      @map("business_niche")
+  onboardingCompleted Boolean      @default(true) @map("onboarding_completed")
+  onboardingStep      Int          @default(1) @map("onboarding_step")
+  onboardingDraft     Json?        @default("{}") @map("onboarding_draft")
   whatsappNumber      String       @default("+55 (11) 99999-0000") @map("whatsapp_number")
   plan                PlanTier     @default(GROWTH)
   status              TenantStatus @default(ACTIVE)
@@ -157,9 +161,10 @@ model Tenant {
   billingInvoices          BillingInvoice[]
   auditLogs                AuditLog[]
   scheduleConfig           ScheduleConfig?
-  units                    Unit[]
-  professionals            Professional[]
-  scheduleServices         ScheduleService[]
+  units                     Unit[]
+  professionals             Professional[]
+  professionalUnitSchedules ProfessionalUnitSchedule[]
+  scheduleServices          ScheduleService[]
   scheduleBlocks           ScheduleBlock[]
   appointments             Appointment[]
   appointmentAudits        AppointmentAudit[]
@@ -172,6 +177,15 @@ model Tenant {
   opticalOrders            OpticalOrder[]
   supplierApprovals        SupplierOrderApproval[]
   llmUsageLogs             LLMUsageLog[]
+  campaigns                Campaign[]
+  automationFlows          AutomationFlow[]
+  automationRuns           AutomationRun[]
+  automationRunLogs        AutomationRunLog[]
+  mediaTemplateAssets      MediaTemplateAsset[]
+  aiPolicyConfig           AIPolicyConfig?
+  benefitCoupons           BenefitCoupon[]
+  referralEvents           ReferralProgramEvent[]
+  agentTasks               AgentTask[]
 
   @@map("tenants")
 }
@@ -230,14 +244,25 @@ model Contact {
   lgpdConsent     Boolean    @default(true) @map("lgpd_consent")
   lgpdConsentAt   DateTime?  @map("lgpd_consent_at")
   lgpdStatus      LgpdStatus @default(ativo) @map("lgpd_status")
+  marketingOptIn  Boolean    @default(true) @map("marketing_opt_in")
+  birthDate       DateTime?  @map("birth_date")
+  customFields    Json?      @default("{}") @map("custom_fields")
+  lastPurchaseAt  DateTime?  @map("last_purchase_at")
+  purchaseCount   Int        @default(0) @map("purchase_count")
+  totalSpent      Float      @default(0) @map("total_spent")
   createdAt       DateTime   @default(now()) @map("created_at")
   updatedAt       DateTime   @updatedAt @map("updated_at")
 
-  tenant        Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  deals         Deal[]
-  conversations Conversation[]
-  pixCharges    PixCharge[]
-  appointments  Appointment[]
+  tenant            Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  deals             Deal[]
+  conversations     Conversation[]
+  pixCharges        PixCharge[]
+  appointments      Appointment[]
+  automationRuns    AutomationRun[]
+  benefitCoupons    BenefitCoupon[]
+  referralsMade     ReferralProgramEvent[] @relation("ReferrerContact")
+  referralsReceived ReferralProgramEvent[] @relation("ReferredContact")
+  agentTasks        AgentTask[]
 
   @@index([tenantId])
   @@index([tenantId, phoneNormalized])
@@ -440,19 +465,21 @@ model ScheduleConfig {
 }
 
 model Unit {
-  id        String   @id @default(uuid()) @db.Uuid
-  tenantId  String   @map("tenant_id") @db.Uuid
-  name      String
-  address   String   @default("")
-  phone     String   @default("")
-  isActive  Boolean  @default(true) @map("is_active")
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @map("tenant_id") @db.Uuid
+  name          String
+  address       String   @default("")
+  phone         String   @default("")
+  businessHours Json?    @default("{}") @map("business_hours")
+  isActive      Boolean  @default(true) @map("is_active")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
 
-  tenant        Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  professionals Professional[]
-  blocks        ScheduleBlock[]
-  appointments  Appointment[]
+  tenant                Tenant                     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  professionals         Professional[]
+  professionalSchedules ProfessionalUnitSchedule[]
+  blocks                ScheduleBlock[]
+  appointments          Appointment[]
 
   @@index([tenantId])
   @@map("units")
@@ -474,14 +501,35 @@ model Professional {
   createdAt     DateTime @default(now()) @map("created_at")
   updatedAt     DateTime @updatedAt @map("updated_at")
 
-  tenant       Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  unit         Unit?           @relation(fields: [unitId], references: [id], onDelete: SetNull)
-  blocks       ScheduleBlock[]
-  appointments Appointment[]
+  tenant        Tenant                     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  unit          Unit?                      @relation(fields: [unitId], references: [id], onDelete: SetNull)
+  unitSchedules ProfessionalUnitSchedule[]
+  blocks        ScheduleBlock[]
+  appointments  Appointment[]
 
   @@index([tenantId])
   @@index([tenantId, unitId])
   @@map("professionals")
+}
+
+model ProfessionalUnitSchedule {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  professionalId String   @map("professional_id") @db.Uuid
+  unitId         String   @map("unit_id") @db.Uuid
+  workingHours   Json     @default("{}") @map("working_hours")
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  tenant       Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  professional Professional @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+  unit         Unit         @relation(fields: [unitId], references: [id], onDelete: Cascade)
+
+  @@unique([professionalId, unitId])
+  @@index([tenantId])
+  @@index([tenantId, unitId])
+  @@map("professional_unit_schedules")
 }
 
 model ScheduleService {
@@ -808,4 +856,240 @@ model LLMUsageLog {
 
   @@index([tenantId, createdAt])
   @@map("llm_usage_logs")
+}
+
+// ============================================================================
+// MÓDULO: CAMPANHAS, AUTOMAÇÕES, CONTROLE DA IA, INDICAÇÕES & FIDELIZAÇÃO
+// ============================================================================
+
+model Campaign {
+  id                     String    @id @default(uuid()) @db.Uuid
+  tenantId               String    @map("tenant_id") @db.Uuid
+  name                   String
+  description            String    @default("") @db.Text
+  category               String    @default("CUSTOM") // REFERRAL | POST_SALE | LOYALTY | REACTIVATION | ABANDONED_DEAL | BIRTHDAY | NPS | SEASONAL | CROSS_SELL | RENEWAL | REMINDER | LEAD_REACTIVATION | CUSTOM
+  status                 String    @default("DRAFT") // DRAFT | ACTIVE | PAUSED | SCHEDULED | ENDED
+  mode                   String    @default("SIMPLE") // SIMPLE | VISUAL
+  templateKey            String?   @map("template_key")
+  audienceSegment        Json      @default("{}") @map("audience_segment")
+  scheduledAt            DateTime? @map("scheduled_at")
+  budgetAmount           Float     @default(0) @map("budget_amount")
+  attributedRevenue      Float     @default(0) @map("attributed_revenue")
+  aiPolicyOverride       Json?     @map("ai_policy_override")
+  frequencyCapPerContact Int       @default(1) @map("frequency_cap_per_contact")
+  frequencyWindowHours   Int       @default(24) @map("frequency_window_hours")
+  version                Int       @default(1)
+  createdByUserId        String?   @map("created_by_user_id") @db.Uuid
+  createdAt              DateTime  @default(now()) @map("created_at")
+  updatedAt              DateTime  @updatedAt @map("updated_at")
+
+  tenant         Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  flows          AutomationFlow[]
+  runs           AutomationRun[]
+  coupons        BenefitCoupon[]
+  referralEvents ReferralProgramEvent[]
+  tasks          AgentTask[]
+
+  @@index([tenantId, status])
+  @@map("campaigns")
+}
+
+model AutomationFlow {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  campaignId    String?   @map("campaign_id") @db.Uuid
+  name          String
+  version       Int       @default(1)
+  isActive      Boolean   @default(false) @map("is_active")
+  triggerType   String    @map("trigger_type")
+  triggerConfig Json      @default("{}") @map("trigger_config")
+  nodes         Json      @default("[]")
+  edges         Json      @default("[]")
+  publishedAt   DateTime? @map("published_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  tenant   Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  campaign Campaign?       @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  runs     AutomationRun[]
+
+  @@index([tenantId, triggerType, isActive])
+  @@index([campaignId])
+  @@map("automation_flows")
+}
+
+model AutomationRun {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  campaignId    String?   @map("campaign_id") @db.Uuid
+  flowId        String    @map("flow_id") @db.Uuid
+  flowVersion   Int       @default(1) @map("flow_version")
+  contactId     String    @map("contact_id") @db.Uuid
+  status        String    @default("RUNNING") // RUNNING | WAITING | COMPLETED | FAILED | CANCELLED
+  currentNodeId String?   @map("current_node_id")
+  nextRunAt     DateTime? @map("next_run_at")
+  dedupeKey     String    @unique @map("dedupe_key")
+  context       Json      @default("{}")
+  stepsExecuted Int       @default(0) @map("steps_executed")
+  responded     Boolean   @default(false)
+  converted     Boolean   @default(false)
+  revenueAmount Float     @default(0) @map("revenue_amount")
+  errorMessage  String?   @map("error_message")
+  startedAt     DateTime  @default(now()) @map("started_at")
+  completedAt   DateTime? @map("completed_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  tenant   Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  campaign Campaign?          @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  flow     AutomationFlow     @relation(fields: [flowId], references: [id], onDelete: Cascade)
+  contact  Contact            @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  logs     AutomationRunLog[]
+
+  @@index([tenantId, status, nextRunAt])
+  @@index([tenantId, contactId])
+  @@index([campaignId, status])
+  @@map("automation_runs")
+}
+
+model AutomationRunLog {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @map("tenant_id") @db.Uuid
+  runId         String   @map("run_id") @db.Uuid
+  nodeId        String   @map("node_id")
+  nodeType      String   @map("node_type")
+  status        String   @default("SUCCESS") // SUCCESS | SKIPPED | WAITING | FAILED | BLOCKED_POLICY
+  inputSummary  Json     @default("{}") @map("input_summary")
+  outputSummary Json     @default("{}") @map("output_summary")
+  durationMs    Int      @default(0) @map("duration_ms")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  tenant Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  run    AutomationRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, runId])
+  @@map("automation_run_logs")
+}
+
+model MediaTemplateAsset {
+  id                 String   @id @default(uuid()) @db.Uuid
+  tenantId           String   @map("tenant_id") @db.Uuid
+  kind               String   @default("MESSAGE") // MESSAGE | IMAGE | VIDEO | DOCUMENT
+  name               String
+  category           String   @default("GERAL")
+  bodyText           String   @default("") @map("body_text") @db.Text
+  mediaUrl           String?  @map("media_url") @db.Text
+  buttons            Json     @default("[]")
+  variables          String[] @default([])
+  metaTemplateName   String?  @map("meta_template_name")
+  metaTemplateStatus String?  @map("meta_template_status") // APPROVED | PENDING | REJECTED
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, kind])
+  @@map("media_template_assets")
+}
+
+model AIPolicyConfig {
+  id                  String   @id @default(uuid()) @db.Uuid
+  tenantId            String   @unique @map("tenant_id") @db.Uuid
+  objective           String   @default("Atender com excelência, qualificar oportunidades e encaminhar para conversão dentro das regras da empresa.") @db.Text
+  tone                String   @default("Consultivo")
+  customInstructions  String   @default("") @map("custom_instructions") @db.Text
+  allowedServiceIds   String[] @default([]) @map("allowed_service_ids")
+  allowedCampaignIds  String[] @default([]) @map("allowed_campaign_ids")
+  maxDiscountPct      Float    @default(10) @map("max_discount_pct")
+  maxDiscountAmount   Float    @default(100) @map("max_discount_amount")
+  allowedBenefitTypes String[] @default(["PERCENT_DISCOUNT", "COUPON"]) @map("allowed_benefit_types")
+  negotiationLimits   Json     @default("{}") @map("negotiation_limits")
+  allowedActions      String[] @default(["SEND_INFO", "OFFER_SCHEDULE", "OFFER_AUTHORIZED_CAMPAIGN", "GENERATE_PIX"]) @map("allowed_actions")
+  blockedActions      String[] @default(["UNLIMITED_DISCOUNT", "FREE_PRODUCT_WITHOUT_APPROVAL"]) @map("blocked_actions")
+  humanApprovalRules  Json     @default("{\"requireApprovalAboveDiscountPct\":10,\"requireApprovalForFreeProduct\":true}") @map("human_approval_rules")
+  handoffCriteria     Json     @default("{\"onExplicitRequest\":true,\"onFrustration\":true,\"onOutOfPolicyDiscount\":true}") @map("handoff_criteria")
+  maxContactAttempts  Int      @default(3) @map("max_contact_attempts")
+  leadRules           Json     @default("{}") @map("lead_rules")
+  customerRules       Json     @default("{}") @map("customer_rules")
+  dailyTokenLimit     Int      @default(150000) @map("daily_token_limit")
+  monthlyTokenLimit   Int      @default(3000000) @map("monthly_token_limit")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+  createdAt           DateTime @default(now()) @map("created_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("ai_policy_configs")
+}
+
+model BenefitCoupon {
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  campaignId  String?   @map("campaign_id") @db.Uuid
+  contactId   String    @map("contact_id") @db.Uuid
+  code        String
+  type        String    @default("PERCENT_DISCOUNT") // PERCENT_DISCOUNT | FIXED_DISCOUNT | FREE_PRODUCT | GIFT | CASHBACK | COUPON | CUSTOM
+  value       Float     @default(0)
+  description String    @default("")
+  expiresAt   DateTime? @map("expires_at")
+  maxUses     Int       @default(1) @map("max_uses")
+  usedCount   Int       @default(0) @map("used_count")
+  status      String    @default("ACTIVE") // ACTIVE | REDEEMED | EXPIRED | REVOKED
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  campaign Campaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  contact  Contact   @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, code])
+  @@index([tenantId, contactId, status])
+  @@map("benefit_coupons")
+}
+
+model ReferralProgramEvent {
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  campaignId        String    @map("campaign_id") @db.Uuid
+  referrerContactId String    @map("referrer_contact_id") @db.Uuid
+  referredContactId String?   @map("referred_contact_id") @db.Uuid
+  referralCode      String    @map("referral_code")
+  status            String    @default("LINK_GENERATED") // LINK_GENERATED | LEAD_CAPTURED | QUALIFIED | REWARDED | REJECTED_FRAUD
+  attributedRevenue Float     @default(0) @map("attributed_revenue")
+  referrerCouponId  String?   @map("referrer_coupon_id") @db.Uuid
+  referredCouponId  String?   @map("referred_coupon_id") @db.Uuid
+  notes             String?   @db.Text
+  qualifiedAt       DateTime? @map("qualified_at")
+  rewardedAt        DateTime? @map("rewarded_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  campaign        Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  referrerContact Contact  @relation("ReferrerContact", fields: [referrerContactId], references: [id], onDelete: Cascade)
+  referredContact Contact? @relation("ReferredContact", fields: [referredContactId], references: [id], onDelete: SetNull)
+
+  @@unique([tenantId, referralCode])
+  @@index([tenantId, campaignId, status])
+  @@index([tenantId, referrerContactId])
+  @@map("referral_program_events")
+}
+
+model AgentTask {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  contactId      String?   @map("contact_id") @db.Uuid
+  assignedUserId String?   @map("assigned_user_id") @db.Uuid
+  campaignId     String?   @map("campaign_id") @db.Uuid
+  title          String
+  description    String    @default("") @db.Text
+  dueAt          DateTime? @map("due_at")
+  status         String    @default("OPEN") // OPEN | DONE | CANCELLED
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  contact  Contact?  @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  campaign Campaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, status])
+  @@map("agent_tasks")
 }

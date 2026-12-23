@@ -29,7 +29,7 @@ export interface IWhatsAppProvider {
     toPhone: string,
     mediaUrl: string,
     caption?: string,
-    mediaType?: 'image' | 'document' | 'audio'
+    mediaType?: 'image' | 'video' | 'document' | 'audio'
   ): Promise<SendMessageResult>;
   getStatus(tenantId: string): Promise<WhatsAppStatusInfo>;
 }

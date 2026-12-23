@@ -8,14 +8,17 @@ import { initSocketServer } from './lib/socket';
 import { aiAgentsRoutes } from './routes/ai-agents.routes';
 import { authRoutes } from './routes/auth.routes';
 import { billingRoutes } from './routes/billing.routes';
+import { campaignsRoutes } from './routes/campaigns.routes';
 import { contactsRoutes } from './routes/contacts.routes';
 import { conversationsRoutes } from './routes/conversations.routes';
 import { dashboardRoutes } from './routes/dashboard.routes';
 import { dealsRoutes } from './routes/deals.routes';
+import { onboardingRoutes } from './routes/onboarding.routes';
 import { opticalRoutes } from './routes/optical.routes';
 import { scheduleRoutes } from './routes/schedule.routes';
 import { whatsappRoutes } from './routes/whatsapp.routes';
 import { whatsAppManager } from './providers/whatsapp/WhatsAppManager';
+import { startAutomationScheduler } from './services/automation-engine.service';
 import { startReminderScheduler } from './services/schedule-notifications.service';
 
 async function bootstrap() {
@@ -91,7 +94,9 @@ async function bootstrap() {
   await app.register(aiAgentsRoutes);
   await app.register(billingRoutes);
   await app.register(scheduleRoutes);
+  await app.register(onboardingRoutes);
   await app.register(opticalRoutes);
+  await app.register(campaignsRoutes);
 
   await app.ready();
 
@@ -100,6 +105,8 @@ async function bootstrap() {
 
   // Start automated WhatsApp Appointment Reminder Scheduler (every 60s)
   startReminderScheduler();
+  // Start deterministic Campaigns & Automations Scheduler (every 60s)
+  startAutomationScheduler();
 
   await app.listen({ port: env.PORT, host: '0.0.0.0' });
   console.log(`\n🚀 FOCLIENT Backend running at http://localhost:${env.PORT}`);

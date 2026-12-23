@@ -160,11 +160,11 @@ foclient/
 
 Todos os modelos de negócio possuem `tenantId` indexado com `onDelete: Cascade`:
 
-- **Core & Acesso:** `Tenant`, `User` (`Role`: `SUPER_ADMIN | TENANT_ADMIN | MANAGER | AGENT`), `AuditLog`.
+- **Core & Acesso:** `Tenant` (com `businessNiche`, `onboardingCompleted`, `onboardingStep`, `onboardingDraft`), `User` (`Role`: `SUPER_ADMIN | TENANT_ADMIN | MANAGER | AGENT`), `AuditLog`.
 - **WhatsApp & Inbox:** `WhatsAppInstance` (`BAILEYS | OPENWA | META_CLOUD_API`), `Contact` (com `phoneNormalized`, `stage`, `lgpdConsent`, `lgpdStatus`), `Conversation` (`BOT | OPEN | PENDING | CLOSED`, `aiSummary`, `aiContext` JSON), `Message` (`CONTACT | AGENT | AI | INTERNAL_NOTE`, `aiRating`, `aiFeedbackNote`).
 - **CRM & Financeiro:** `Deal` (`novo_lead | qualificado_ia | proposta_enviada | aguardando_pagamento | ganho`), `PixCharge` (`PENDING | PAID | EXPIRED`), `BillingInvoice`.
 - **IA, RAG & Telemetria:** `AIAgent` (prompt, tom, `knowledgeDocuments` JSON, `businessProfile` JSON, `llmProvider`, `llmModel`, fallback, chaves criptografadas, `skillVersion`), `AIUnansweredQuestion` (fila de enriquecimento `PENDING | APPROVED | IGNORED`), `HealthInsurance` (convênios aceitos/cobertura/restrições), `LLMUsageLog`.
-- **Agenda Inteligente:** `ScheduleConfig` (`businessHours`, `reminderHoursBefore`, `reminderMinutesBefore`, flags de permissão IA e WhatsApp), `Unit`, `Professional`, `ScheduleService`, `ScheduleBlock`, `Appointment` (`SCHEDULED | CONFIRMED | IN_PROGRESS | COMPLETED | CANCELLED | NO_SHOW`, soft delete via `deletedAt`), `AppointmentAudit`, `AppointmentNotification` (`CONFIRMATION | REMINDER | RESCHEDULE | CANCELLATION | UPDATE`, `reminderOffsetHours`, `reminderOffsetMinutes`, `dedupeKey`).
+- **Agenda Inteligente:** `ScheduleConfig` (`businessHours`, `reminderHoursBefore`, `reminderMinutesBefore`, flags de permissão IA e WhatsApp), `Unit` (com `businessHours`), `Professional`, `ProfessionalUnitSchedule` (multi-unidade × horários por local), `ScheduleService`, `ScheduleBlock`, `Appointment` (`SCHEDULED | CONFIRMED | IN_PROGRESS | COMPLETED | CANCELLED | NO_SHOW`, soft delete via `deletedAt`), `AppointmentAudit`, `AppointmentNotification` (`CONFIRMATION | REMINDER | RESCHEDULE | CANCELLATION | UPDATE`, `reminderOffsetHours`, `reminderOffsetMinutes`, `dedupeKey`).
 - **Fila de Encaixes & Óticas (Fase 2):** `WaitlistEntry`, `WaitlistOffer`, `Supplier`, `OpticalOrder` (com `stageHistory`), `SupplierOrderApproval` (`PENDING | APPROVED_SENT | FAILED_SEND | REJECTED`).
 
 ---
@@ -176,6 +176,7 @@ Documentação interativa completa em `http://localhost:3333/docs` (Swagger/Open
 ### Principais Grupos de Endpoints (`/api/...`)
 - **System:** `GET /api/health`
 - **Auth & Tenants (`auth.routes.ts`):** `POST /api/auth/login`, `/register`, `/refresh`, `GET /api/auth/me`, `GET /api/tenants`, `POST /api/tenants/switch`
+- **Onboarding por Profissão (`onboarding.routes.ts`):** `GET /api/onboarding/catalog`, `GET /api/onboarding/state`, `PUT /api/onboarding/draft`, `POST /api/onboarding/complete`
 - **Dashboard (`dashboard.routes.ts`):** `GET /api/dashboard/metrics`
 - **Conversas (`conversations.routes.ts`):** `GET /api/conversations`, `POST /open`, `GET|POST /:id/messages`, `POST /:id/handoff`, `PATCH /:id/messages/:messageId/feedback`, `DELETE /:id`
 - **WhatsApp (`whatsapp.routes.ts`):** `GET /api/whatsapp/status`, `POST /connect`, `/disconnect`, `/send`, `PATCH /provider`
@@ -215,12 +216,10 @@ Documentação interativa completa em `http://localhost:3333/docs` (Swagger/Open
 
 ## 10. Estado Atual e Changelog Recente
 
-- **Fase 2 consolidada (`f564498`, `b306e27`):** fila de encaixes (`Waitlist`), módulo de fornecedores/pedidos com aprovação humana WhatsApp, Multi-LLM (Gemini + OpenRouter + seletor no chat), skills modulares, transcrição de áudio, exclusão de conversas, lembrete manual, batching de 3,5s no WhatsApp e Gemini 3.1 Flash-Lite.
-- **Agenda & IA (2026-12-04 / 2026-12-05):**
-  - Matching de convênios e serviços por score, desambiguação de opção numérica vs. dia do mês (`resolvePresentedSlotOption`), checagem real de disponibilidade por data, listagem/cancelamento natural de agendamentos e lembretes em minutos (`reminderMinutesBefore`).
-  - Correção de JID `@lid` no `BaileysProvider.ts` (14+ dígitos fora do DDI `55`) e confirmação visual de presença na Agenda (`ScheduleScreen.tsx` + `handleReminderConfirmationReply`).
-  - Auditoria da conversa real de agendamento (`ai.service.ts` + `schedule-ai-tools.service.ts`): pergunta obrigatória de serviço antes de oferecer horários, redirecionamento transparente para *Consulta / Avaliação Clínica Geral* (triagem) em pedidos vagos/dor, bloqueio de match acidental por palavras genéricas na descrição (`"clínica"`), validação de profissional inexistente ou incompatível, reagendamento em frases combinadas (*"desmarcar... marcar..."*), tratamento determinístico de áudio sem transcrição antes do LLM, lista de profissionais no prompt do LLM e handoff real (`triggeredHandoff: true`) para `"falar com o mano"` ou transferência prometida pelo LLM.
-  - **Central de Ações da IA na Agenda (`ScheduleScreen.tsx` + `ScheduleConfig`):** aba `Ações da IA` com toggles proativos (`aiProactive*`) e disparos WhatsApp (`FEEDBACK`, `NO_SHOW_RECOVERY`).
-- **Multi-LLM CoArena, Triagem & Menu Fornecedores (2026-12-07):**
-  - Provedor **CoArena** (`COARENA` / `ergo-1-0`, `COARENA_API_KEY`, `COARENA_BASE_URL`, `encryptedCoArenaKey` AES-256) adicionado sem remover Gemini/OpenRouter (`llm-provider.service.ts`, `ai-agents.routes.ts`, `ChatModelSelector.tsx`, `AIPhase2Panels.tsx`) com `max_tokens: 2048` para modelos de raciocínio.
-  - `isScheduleIntentMessage` (`schedule-ai-tools.service.ts`) ampliado para capturar pedidos de triagem/dor/consulta inicial; menu lateral e tela padronizados para **Fornecedores** com ícone `Truck` (`AppShell.tsx`, `OpticsScreen.tsx`).
+- **Fase 2 consolidada (`f564498`, `b306e27`):** `Waitlist`, fornecedores/pedidos com aprovação WhatsApp, Multi-LLM (Gemini + OpenRouter + seletor no chat), skills modulares, áudio, exclusão de conversas, lembrete manual, batching 3,5s e Gemini 3.1 Flash-Lite.
+- **Agenda & IA (2026-12-04 / 2026-12-05):** matching de convênios/serviços, desambiguação numérica vs. data, lembretes em minutos (`reminderMinutesBefore`), JID `@lid` no Baileys, confirmação visual de presença, triagem obrigatória de serviço, reagendamento combinado, áudio sem transcrição determinístico, handoff real e aba `Ações da IA` na Agenda (`FEEDBACK`, `NO_SHOW_RECOVERY`).
+- **CoArena, Fornecedores & Campanhas (2026-12-07):** provedor **CoArena** (`ergo-1-0`), menu **Fornecedores**, 9 models multi-tenant (`Campaign`, `AutomationFlow/Run/RunLog`, `MediaTemplateAsset`, `AIPolicyConfig`, `BenefitCoupon`, `ReferralProgramEvent`, `AgentTask`), motor zero-token (`automation-engine.service.ts`), guardrails (`ai-policy-guard.service.ts`), indicações (`referral.service.ts`), `/api/campaigns/*` e `CampaignsScreen.tsx`.
+- **CARD-02 — Onboarding Inteligente por Profissão (2026-12-22):**
+  - Prisma: `Tenant` (`businessNiche`, `onboardingCompleted`, `onboardingStep`, `onboardingDraft`), `Unit.businessHours` e `ProfessionalUnitSchedule` (multi-unidade × horários por local).
+  - Back-end: `onboarding.service.ts`, `onboarding.routes.ts` (`/api/onboarding/catalog|state|draft|complete`), `PUT /api/schedule/units|professionals|services/:id`, slots multi-unidade (`schedule.service.ts`) e resposta determinística + prompt enriquecido em `ai.service.ts` (*"Quem faz <serviço> e quais horários tem?"*).
+  - Front-end: seletor dos 4 nichos (`ODONTOLOGIA`, `ESTETICA`, `OTICA`, `MECANICA`) em `LoginScreen.tsx`, wizard pós-cadastro com rascunho salvo em `OnboardingWizardScreen.tsx` (reabrível no menu `Onboarding / Empresa`) e visão multi-unidade na `ScheduleScreen.tsx`.

@@ -5,6 +5,7 @@ import {
   AppointmentStatus,
   Prisma,
   Professional,
+  ProfessionalUnitSchedule,
   ScheduleActorType,
   ScheduleConfig,
   ScheduleService,
@@ -145,22 +146,51 @@ export function buildBrazilDateTime(dateStr: string, hhmm: string): Date {
   return new Date(Date.UTC(y, (mo || 1) - 1, d || 1, (h || 0) + 3, mi || 0, 0, 0));
 }
 
+export type ProfessionalWithUnitSchedules = Professional & {
+  unitSchedules?: (ProfessionalUnitSchedule & { unit?: Unit | null })[];
+};
+
 function getEffectiveDayHours(
   config: ScheduleConfig,
-  professional: Professional | null,
+  professional: ProfessionalWithUnitSchedules | null,
   dayOfWeek: number,
-  service?: ScheduleService | null
+  service?: ScheduleService | null,
+  unit?: Unit | null
 ): DayHoursConfig {
   const key = String(dayOfWeek);
-  // Service-specific availability rules override store hours (e.g. Eye Exam only Tue & Sat 11h-12h / 14h-17h)
+  // 1. Service-specific availability rules override store hours
   const svcHours = service?.availabilityRules as BusinessHoursMap | null | undefined;
   if (svcHours && Object.keys(svcHours).length > 0) {
     return svcHours[key] ?? { enabled: false, open: '09:00', close: '17:00' };
   }
+  // 2. Professional × Unit specific schedule (supports multi-unit professionals)
+  if (professional?.unitSchedules && professional.unitSchedules.length > 0) {
+    const matchedUnitSchedule = unit?.id
+      ? professional.unitSchedules.find((us) => us.isActive && us.unitId === unit.id)
+      : undefined;
+    if (matchedUnitSchedule) {
+      const uHours = matchedUnitSchedule.workingHours as BusinessHoursMap | null | undefined;
+      if (uHours && uHours[key]) {
+        return uHours[key];
+      }
+      return { enabled: false, open: '08:00', close: '18:00' };
+    }
+    if (unit?.id) {
+      // Professional has explicit unit schedules and does NOT work at the requested unit
+      return { enabled: false, open: '08:00', close: '18:00' };
+    }
+  }
+  // 3. Professional consolidated working hours
   const profHours = professional?.workingHours as BusinessHoursMap | null | undefined;
   if (profHours && profHours[key]) {
     return profHours[key];
   }
+  // 4. Unit-specific business hours
+  const unitHours = unit?.businessHours as BusinessHoursMap | null | undefined;
+  if (unitHours && Object.keys(unitHours).length > 0 && unitHours[key]) {
+    return unitHours[key];
+  }
+  // 5. Tenant global business hours
   const bizHours = (config.businessHours as unknown as BusinessHoursMap) || DEFAULT_BUSINESS_HOURS;
   return bizHours[key] ?? DEFAULT_BUSINESS_HOURS[key];
 }
@@ -172,7 +202,7 @@ function getEffectiveDayHours(
 export async function ensureTenantScheduleDefaults(tenantId: string): Promise<{
   config: ScheduleConfig;
   units: Unit[];
-  professionals: Professional[];
+  professionals: ProfessionalWithUnitSchedules[];
   services: ScheduleService[];
 }> {
   let config = await prisma.scheduleConfig.findUnique({ where: { tenantId } });
@@ -199,13 +229,34 @@ export async function ensureTenantScheduleDefaults(tenantId: string): Promise<{
     });
   }
 
+  const tenant = await prisma.tenant.findUnique({
+    where: { id: tenantId },
+    select: { segment: true, whatsappNumber: true, onboardingCompleted: true },
+  });
+
+  // While a brand-new tenant has not completed onboarding yet, never pollute its DB with demo defaults
+  if (tenant && tenant.onboardingCompleted === false) {
+    const [units, professionals, services] = await Promise.all([
+      prisma.unit.findMany({ where: { tenantId, isActive: true }, orderBy: { createdAt: 'asc' } }),
+      prisma.professional.findMany({
+        where: { tenantId, isActive: true },
+        include: { unitSchedules: { where: { isActive: true }, include: { unit: true } } },
+        orderBy: { createdAt: 'asc' },
+      }),
+      prisma.scheduleService.findMany({
+        where: { tenantId, isActive: true },
+        orderBy: { createdAt: 'asc' },
+      }),
+    ]);
+    return { config, units, professionals, services };
+  }
+
   let units = await prisma.unit.findMany({
-    where: { tenantId },
+    where: { tenantId, isActive: true },
     orderBy: { createdAt: 'asc' },
   });
 
   if (units.length === 0) {
-    const tenant = await prisma.tenant.findUnique({ where: { id: tenantId } });
     const isOdonto = (tenant?.segment || '').toLowerCase().includes('odonto');
     const isImob = (tenant?.segment || '').toLowerCase().includes('imob');
 
@@ -256,13 +307,13 @@ export async function ensureTenantScheduleDefaults(tenantId: string): Promise<{
     units = await prisma.unit.findMany({ where: { tenantId }, orderBy: { createdAt: 'asc' } });
   }
 
-  let professionals = await prisma.professional.findMany({
-    where: { tenantId },
+  let professionals: ProfessionalWithUnitSchedules[] = await prisma.professional.findMany({
+    where: { tenantId, isActive: true },
+    include: { unitSchedules: { where: { isActive: true }, include: { unit: true } } },
     orderBy: { createdAt: 'asc' },
   });
 
   if (professionals.length === 0) {
-    const tenant = await prisma.tenant.findUnique({ where: { id: tenantId } });
     const isOdonto = (tenant?.segment || '').toLowerCase().includes('odonto');
     const isImob = (tenant?.segment || '').toLowerCase().includes('imob');
     const primaryUnit = units[0]?.id ?? null;
@@ -318,18 +369,18 @@ export async function ensureTenantScheduleDefaults(tenantId: string): Promise<{
       });
     }
     professionals = await prisma.professional.findMany({
-      where: { tenantId },
+      where: { tenantId, isActive: true },
+      include: { unitSchedules: { where: { isActive: true }, include: { unit: true } } },
       orderBy: { createdAt: 'asc' },
     });
   }
 
   let services = await prisma.scheduleService.findMany({
-    where: { tenantId },
+    where: { tenantId, isActive: true },
     orderBy: { createdAt: 'asc' },
   });
 
   if (services.length === 0) {
-    const tenant = await prisma.tenant.findUnique({ where: { id: tenantId } });
     const isOdonto = (tenant?.segment || '').toLowerCase().includes('odonto');
     const isImob = (tenant?.segment || '').toLowerCase().includes('imob');
 
@@ -450,7 +501,7 @@ export async function getAvailableSlots(params: {
 }> {
   const { config } = await ensureTenantScheduleDefaults(params.tenantId);
 
-  const [service, professional] = await Promise.all([
+  const [service, professional, unit] = await Promise.all([
     params.serviceId
       ? prisma.scheduleService.findFirst({
           where: { id: params.serviceId, tenantId: params.tenantId },
@@ -459,6 +510,12 @@ export async function getAvailableSlots(params: {
     params.professionalId
       ? prisma.professional.findFirst({
           where: { id: params.professionalId, tenantId: params.tenantId },
+          include: { unitSchedules: { where: { isActive: true }, include: { unit: true } } },
+        })
+      : Promise.resolve(null),
+    params.unitId
+      ? prisma.unit.findFirst({
+          where: { id: params.unitId, tenantId: params.tenantId },
         })
       : Promise.resolve(null),
   ]);
@@ -472,7 +529,7 @@ export async function getAvailableSlots(params: {
   const dayEnd = buildBrazilDateTime(params.date, '23:59');
   const { dayOfWeek } = getBrazilDateParts(dayStart);
 
-  const dayHours = getEffectiveDayHours(config, professional, dayOfWeek, service);
+  const dayHours = getEffectiveDayHours(config, professional, dayOfWeek, service, unit);
   if (!dayHours.enabled) {
     return {
       date: params.date,

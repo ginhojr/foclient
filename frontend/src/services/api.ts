@@ -122,12 +122,30 @@ export const api = {
     }),
   register: (payload: {
     companyName: string;
-    segment: string;
+    businessNiche: 'ODONTOLOGIA' | 'ESTETICA' | 'OTICA' | 'MECANICA';
+    segment?: string;
     name: string;
     email: string;
     password: string;
   }) =>
     apiRequest('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  // Onboarding Inteligente por Profissão
+  getOnboardingCatalog: () => apiRequest('/onboarding/catalog'),
+  getOnboardingState: () => apiRequest('/onboarding/state'),
+  saveOnboardingDraft: (payload: {
+    step: number;
+    businessNiche?: 'ODONTOLOGIA' | 'ESTETICA' | 'OTICA' | 'MECANICA';
+    draft: Record<string, unknown>;
+  }) =>
+    apiRequest('/onboarding/draft', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  completeOnboarding: (payload: Record<string, unknown>) =>
+    apiRequest('/onboarding/complete', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -506,4 +524,58 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ reason }),
     }),
+
+  // Campaigns, Automations, AI Policy Guardrails, Referrals & Coupons
+  getCampaignsOverview: () => apiRequest('/campaigns/overview'),
+  getCampaignTemplates: () => apiRequest('/campaigns/templates'),
+  createCampaign: (payload: Record<string, unknown>) =>
+    apiRequest('/campaigns', { method: 'POST', body: JSON.stringify(payload) }),
+  updateCampaign: (id: string, payload: Record<string, unknown>) =>
+    apiRequest(`/campaigns/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  updateCampaignStatus: (id: string, status: string, scheduledAt?: string | null) =>
+    apiRequest(`/campaigns/${id}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status, scheduledAt }),
+    }),
+  deleteCampaign: (id: string) => apiRequest(`/campaigns/${id}`, { method: 'DELETE' }),
+  simulateCampaign: (payload: Record<string, unknown>) =>
+    apiRequest('/campaigns/simulate', { method: 'POST', body: JSON.stringify(payload) }),
+  triggerCampaignEvent: (payload: Record<string, unknown>) =>
+    apiRequest('/campaigns/trigger-event', { method: 'POST', body: JSON.stringify(payload) }),
+  getCampaignRuns: (campaignId?: string) =>
+    apiRequest(`/campaigns/runs${campaignId ? `?campaignId=${encodeURIComponent(campaignId)}` : ''}`),
+  getContactCampaignHistory: (contactId: string) =>
+    apiRequest(`/campaigns/contacts/${contactId}/history`),
+  getCampaignAssets: () => apiRequest('/campaigns/assets'),
+  createCampaignAsset: (payload: Record<string, unknown>) =>
+    apiRequest('/campaigns/assets', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteCampaignAsset: (id: string) => apiRequest(`/campaigns/assets/${id}`, { method: 'DELETE' }),
+  getAIPolicy: () => apiRequest('/campaigns/ai-policy'),
+  updateAIPolicy: (payload: Record<string, unknown>) =>
+    apiRequest('/campaigns/ai-policy', { method: 'PUT', body: JSON.stringify(payload) }),
+  testAIPolicyGuard: (sampleReply: string) =>
+    apiRequest('/campaigns/ai-policy/test-guard', {
+      method: 'POST',
+      body: JSON.stringify({ sampleReply }),
+    }),
+  getReferralsAndCoupons: () => apiRequest('/campaigns/referrals'),
+  createReferralLink: (campaignId: string, referrerContactId: string) =>
+    apiRequest('/campaigns/referrals/link', {
+      method: 'POST',
+      body: JSON.stringify({ campaignId, referrerContactId }),
+    }),
+  registerReferral: (referralCode: string, referredContactId: string) =>
+    apiRequest('/campaigns/referrals/register', {
+      method: 'POST',
+      body: JSON.stringify({ referralCode, referredContactId }),
+    }),
+  qualifyReferral: (referredContactId: string, revenueAmount: number) =>
+    apiRequest('/campaigns/referrals/qualify', {
+      method: 'POST',
+      body: JSON.stringify({ referredContactId, revenueAmount }),
+    }),
+  createCoupon: (payload: Record<string, unknown>) =>
+    apiRequest('/campaigns/coupons', { method: 'POST', body: JSON.stringify(payload) }),
+  redeemCoupon: (code: string) =>
+    apiRequest('/campaigns/coupons/redeem', { method: 'POST', body: JSON.stringify({ code }) }),
 };
