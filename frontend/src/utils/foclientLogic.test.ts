@@ -8,6 +8,7 @@ import {
   exportContactsToCSV,
   filterContacts,
   formatBRL,
+  formatServicePrice,
   generateSimulatedAgentReply,
   getAdjacentStage,
   moveDealToStage,
@@ -18,6 +19,21 @@ test('formatBRL formats Brazilian currency correctly', () => {
   const formatted = formatBRL(18450);
   assert.match(formatted, /18\.450,00/);
   assert.match(formatted, /R\$/);
+});
+
+test('formatServicePrice never shows R$ 0 for in-person quotes', () => {
+  const inPerson = formatServicePrice(0, true);
+  assert.match(inPerson, /Sob consulta/i);
+  assert.equal(inPerson.includes('0,00'), false);
+
+  const inPersonWithNum = formatServicePrice(250, true);
+  assert.match(inPersonWithNum, /Sob consulta/i);
+
+  const fixed = formatServicePrice(290, false);
+  assert.match(fixed, /290,00/);
+
+  const zeroConsult = formatServicePrice(0, false);
+  assert.equal(zeroConsult, 'Sob consulta');
 });
 
 test('calculateColumnTotals sums deals accurately per funnel stage', () => {

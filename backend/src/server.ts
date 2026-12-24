@@ -15,7 +15,9 @@ import { dashboardRoutes } from './routes/dashboard.routes';
 import { dealsRoutes } from './routes/deals.routes';
 import { onboardingRoutes } from './routes/onboarding.routes';
 import { opticalRoutes } from './routes/optical.routes';
+import { protocolsRoutes } from './routes/protocols.routes';
 import { scheduleRoutes } from './routes/schedule.routes';
+import { teamRoutes } from './routes/team.routes';
 import { whatsappRoutes } from './routes/whatsapp.routes';
 import { whatsAppManager } from './providers/whatsapp/WhatsAppManager';
 import { startAutomationScheduler } from './services/automation-engine.service';
@@ -97,6 +99,8 @@ async function bootstrap() {
   await app.register(onboardingRoutes);
   await app.register(opticalRoutes);
   await app.register(campaignsRoutes);
+  await app.register(teamRoutes);
+  await app.register(protocolsRoutes);
 
   await app.ready();
 

@@ -5,6 +5,7 @@ import { recordAuditLog } from '../lib/audit';
 import { prisma } from '../lib/prisma';
 import { emitToTenant } from '../lib/socket';
 import { authenticate, requireRoles } from '../middlewares/auth';
+import { composeUnitAddress, formatCep } from '../services/cep.service';
 import {
   addToWaitlist,
   cancelWaitlistEntry,
@@ -123,8 +124,29 @@ const configUpdateSchema = z.object({
 const unitSchema = z.object({
   name: z.string().min(2),
   address: z.string().optional().default(''),
+  cep: z.string().optional().default(''),
+  street: z.string().optional().default(''),
+  number: z.string().optional().default(''),
+  complement: z.string().optional().default(''),
+  neighborhood: z.string().optional().default(''),
+  city: z.string().optional().default(''),
+  state: z.string().optional().default(''),
   phone: z.string().optional().default(''),
   businessHours: z.record(z.string(), z.any()).nullable().optional(),
+  holidays: z
+    .array(
+      z.object({
+        id: z.string().optional(),
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        name: z.string().min(2),
+        isOpen: z.boolean().default(false),
+        open: z.string().optional(),
+        close: z.string().optional(),
+        breakStart: z.string().optional(),
+        breakEnd: z.string().optional(),
+      })
+    )
+    .optional(),
   isActive: z.boolean().optional().default(true),
 });
 
@@ -212,7 +234,15 @@ export async function scheduleRoutes(app: FastifyInstance): Promise<void> {
       };
 
       const defaults = await ensureTenantScheduleDefaults(request.tenantId);
-      const [blocks, appointments] = await Promise.all([
+      const isAgent = request.user!.role === 'AGENT';
+      const myProf = isAgent
+        ? await prisma.professional.findFirst({
+            where: { tenantId: request.tenantId, userId: request.user!.sub },
+            select: { id: true },
+          })
+        : null;
+
+      const [blocks, rawAppointments] = await Promise.all([
         prisma.scheduleBlock.findMany({
           where: { tenantId: request.tenantId },
           orderBy: { startAt: 'asc' },
@@ -221,8 +251,14 @@ export async function scheduleRoutes(app: FastifyInstance): Promise<void> {
           tenantId: request.tenantId,
           startDate,
           endDate,
+          ...(isAgent && myProf ? { professionalId: myProf.id } : {}),
         }),
       ]);
+
+      const appointments =
+        isAgent && !myProf
+          ? rawAppointments.filter((a) => a.createdByType !== 'AI' && !a.professionalId)
+          : rawAppointments;
 
       return reply.send({
         config: defaults.config,
@@ -296,9 +332,18 @@ export async function scheduleRoutes(app: FastifyInstance): Promise<void> {
         contactId?: string;
       };
 
+      const isAgent = request.user!.role === 'AGENT';
+      const myProf = isAgent
+        ? await prisma.professional.findFirst({
+            where: { tenantId: request.tenantId, userId: request.user!.sub },
+            select: { id: true },
+          })
+        : null;
+
       const appointments = await listAppointments({
         tenantId: request.tenantId,
         ...q,
+        ...(isAgent && myProf ? { professionalId: myProf.id } : {}),
       });
 
       return reply.send({ appointments });
@@ -633,15 +678,26 @@ export async function scheduleRoutes(app: FastifyInstance): Promise<void> {
       const parsed = unitSchema.safeParse(request.body);
       if (!parsed.success) return reply.status(400).send({ error: 'Dados da unidade inválidos.' });
 
+      const composedAddress = composeUnitAddress(parsed.data);
       const unit = await prisma.unit.create({
         data: {
           tenantId: request.tenantId,
           name: parsed.data.name,
-          address: parsed.data.address,
+          address: composedAddress,
+          cep: formatCep(parsed.data.cep || ''),
+          street: parsed.data.street || '',
+          number: parsed.data.number || '',
+          complement: parsed.data.complement || '',
+          neighborhood: parsed.data.neighborhood || '',
+          city: parsed.data.city || '',
+          state: (parsed.data.state || '').toUpperCase(),
           phone: parsed.data.phone,
           isActive: parsed.data.isActive,
           businessHours: parsed.data.businessHours
             ? (parsed.data.businessHours as unknown as Prisma.InputJsonValue)
+            : undefined,
+          holidays: parsed.data.holidays
+            ? (parsed.data.holidays as unknown as Prisma.InputJsonValue)
             : undefined,
         },
       });
@@ -653,7 +709,7 @@ export async function scheduleRoutes(app: FastifyInstance): Promise<void> {
     '/api/schedule/units/:id',
     {
       preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
-      schema: { tags: ['Agenda Inteligente'], summary: 'Atualiza unidade e horários de funcionamento' },
+      schema: { tags: ['Agenda Inteligente'], summary: 'Atualiza unidade, endereço, horários e feriados' },
     },
     async (request, reply) => {
       const { id } = request.params as { id: string };
@@ -663,11 +719,35 @@ export async function scheduleRoutes(app: FastifyInstance): Promise<void> {
       const existing = await prisma.unit.findFirst({ where: { id, tenantId: request.tenantId } });
       if (!existing) return reply.status(404).send({ error: 'Unidade não encontrada.' });
 
+      const hasStructuredAddress =
+        parsed.data.street !== undefined ||
+        parsed.data.cep !== undefined ||
+        parsed.data.city !== undefined;
+      const computedAddress = hasStructuredAddress
+        ? composeUnitAddress({
+            address: parsed.data.address ?? existing.address,
+            cep: parsed.data.cep ?? existing.cep,
+            street: parsed.data.street ?? existing.street,
+            number: parsed.data.number ?? existing.number,
+            complement: parsed.data.complement ?? existing.complement,
+            neighborhood: parsed.data.neighborhood ?? existing.neighborhood,
+            city: parsed.data.city ?? existing.city,
+            state: parsed.data.state ?? existing.state,
+          })
+        : parsed.data.address;
+
       const unit = await prisma.unit.update({
         where: { id: existing.id },
         data: {
           ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
-          ...(parsed.data.address !== undefined ? { address: parsed.data.address } : {}),
+          ...(computedAddress !== undefined ? { address: computedAddress } : {}),
+          ...(parsed.data.cep !== undefined ? { cep: formatCep(parsed.data.cep) } : {}),
+          ...(parsed.data.street !== undefined ? { street: parsed.data.street } : {}),
+          ...(parsed.data.number !== undefined ? { number: parsed.data.number } : {}),
+          ...(parsed.data.complement !== undefined ? { complement: parsed.data.complement } : {}),
+          ...(parsed.data.neighborhood !== undefined ? { neighborhood: parsed.data.neighborhood } : {}),
+          ...(parsed.data.city !== undefined ? { city: parsed.data.city } : {}),
+          ...(parsed.data.state !== undefined ? { state: parsed.data.state.toUpperCase() } : {}),
           ...(parsed.data.phone !== undefined ? { phone: parsed.data.phone } : {}),
           ...(parsed.data.isActive !== undefined ? { isActive: parsed.data.isActive } : {}),
           ...(parsed.data.businessHours !== undefined
@@ -675,6 +755,11 @@ export async function scheduleRoutes(app: FastifyInstance): Promise<void> {
                 businessHours: parsed.data.businessHours
                   ? (parsed.data.businessHours as unknown as Prisma.InputJsonValue)
                   : Prisma.JsonNull,
+              }
+            : {}),
+          ...(parsed.data.holidays !== undefined
+            ? {
+                holidays: parsed.data.holidays as unknown as Prisma.InputJsonValue,
               }
             : {}),
         },

@@ -42,9 +42,32 @@ interface FoclientContextValue {
     businessNiche: 'ODONTOLOGIA' | 'ESTETICA' | 'OTICA' | 'MECANICA';
     segment?: string;
     name: string;
+    whatsappNumber?: string;
     email: string;
     password: string;
-  }) => Promise<void>;
+    selectedPlan?: 'STARTER' | 'GROWTH' | 'SCALE';
+    cardToken?: string;
+    cardBrand?: string;
+    cardLast4?: string;
+    billingConsent?: boolean;
+  }) => Promise<{
+    verificationRequired?: boolean;
+    email: string;
+    deliveryMode?: string;
+    message?: string;
+    devVerificationCode?: string;
+    firstChargeDate?: string;
+    firstChargeAmount?: number;
+  }>;
+  verifyEmailCode: (email: string, code: string) => Promise<void>;
+  acceptTeamInvite: (token: string, password: string) => Promise<void>;
+  toggleMyQueueAvailability: () => Promise<void>;
+  transferConversation: (
+    conversationId: string,
+    targetUserId?: string | null,
+    reason?: string
+  ) => Promise<void>;
+  showToast: (msg: string) => void;
   refreshWorkspace: (preferredTenantId?: string) => Promise<void>;
   logout: () => void;
 
@@ -143,6 +166,22 @@ function sortConversationsByRecent<T extends { lastMessageAtIso?: string; lastMe
   });
 }
 
+const THEME_STORAGE_KEY = 'foclient_theme';
+
+function readStoredTheme(userId?: string | null): ThemeMode {
+  try {
+    if (userId) {
+      const perUser = localStorage.getItem(`${THEME_STORAGE_KEY}:${userId}`);
+      if (perUser === 'dark' || perUser === 'light') return perUser;
+    }
+    const global = localStorage.getItem(THEME_STORAGE_KEY);
+    if (global === 'dark' || global === 'light') return global;
+  } catch {
+    // ignore storage errors
+  }
+  return 'light';
+}
+
 export function FoclientProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(false);
@@ -154,7 +193,7 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(
     INITIAL_TENANTS[0].conversations[0]?.id ?? null
   );
-  const [theme, setTheme] = useState<ThemeMode>('light');
+  const [theme, setTheme] = useState<ThemeMode>(() => readStoredTheme());
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [notifications, setNotifications] = useState<AppNotification[]>(INITIAL_NOTIFICATIONS);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -366,7 +405,14 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
     };
   }, [user, activeTenantId, loadWorkspaceFromBackend, showToast]);
 
-  // Sync dark mode class on <html>
+  // Restore per-user theme preference when user changes (preserving dark mode across F5 & logins)
+  useEffect(() => {
+    if (!user?.id) return;
+    const saved = readStoredTheme(user.id);
+    setTheme(saved);
+  }, [user?.id]);
+
+  // Sync dark mode class on <html> and persist preference in localStorage
   useEffect(() => {
     const root = document.documentElement;
     if (theme === 'dark') {
@@ -374,7 +420,15 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
     } else {
       root.classList.remove('dark');
     }
-  }, [theme]);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+      if (user?.id) {
+        localStorage.setItem(`${THEME_STORAGE_KEY}:${user.id}`, theme);
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [theme, user?.id]);
 
   // Global Ctrl+K / Cmd+K shortcut
   useEffect(() => {
@@ -414,19 +468,107 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
     businessNiche: 'ODONTOLOGIA' | 'ESTETICA' | 'OTICA' | 'MECANICA';
     segment?: string;
     name: string;
+    whatsappNumber?: string;
     email: string;
     password: string;
+    selectedPlan?: 'STARTER' | 'GROWTH' | 'SCALE';
+    cardToken?: string;
+    cardBrand?: string;
+    cardLast4?: string;
+    billingConsent?: boolean;
   }) => {
     setAuthLoading(true);
     try {
       const res = await api.register(payload);
+      if (res.verificationRequired) {
+        return res;
+      }
       setAuthTokens(res.accessToken, res.refreshToken, res.user.tenantId);
       setUser(res.user);
       await loadWorkspaceFromBackend(res.user.tenantId);
       setActiveScreen('onboarding');
-      showToast(`Empresa "${payload.companyName}" criada! Vamos configurar sua Agenda e IA.`);
+      showToast(`Empresa "${payload.companyName}" criada! Vamos configurar sua empresa.`);
+      return res;
     } finally {
       setAuthLoading(false);
+    }
+  };
+
+  const verifyEmailCode = async (email: string, code: string) => {
+    setAuthLoading(true);
+    try {
+      const res = await api.verifyEmail(email, code);
+      setAuthTokens(res.accessToken, res.refreshToken, res.user.tenantId);
+      setUser(res.user);
+      await loadWorkspaceFromBackend(res.user.tenantId);
+      setActiveScreen('onboarding');
+      showToast('E-mail confirmado com sucesso! Bem-vindo(a) ao FOCLIENT.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const acceptTeamInvite = async (token: string, password: string) => {
+    setAuthLoading(true);
+    try {
+      const res = await api.acceptInvite(token, password);
+      setAuthTokens(res.accessToken, res.refreshToken, res.user.tenantId);
+      setUser(res.user);
+      await loadWorkspaceFromBackend(res.user.tenantId);
+      setActiveScreen('dashboard');
+      showToast(`Conta ativada com sucesso! Bem-vindo(a), ${res.user.name}.`);
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const toggleMyQueueAvailability = async () => {
+    if (!user) return;
+    const next = !(user.isAvailableForQueue ?? true);
+    try {
+      const res = await api.updateMyAvailability({ isAvailableForQueue: next });
+      setUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              isAvailableForQueue: res.availability?.isAvailableForQueue ?? next,
+              isOnVacation: res.availability?.isOnVacation ?? prev.isOnVacation,
+            }
+          : prev
+      );
+      showToast(
+        next
+          ? 'Você agora está ATIVO na fila circular de atendimento.'
+          : 'Você pausou sua participação na fila circular de atendimento.'
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Erro ao alterar disponibilidade na fila.');
+    }
+  };
+
+  const transferConversation = async (
+    conversationId: string,
+    targetUserId?: string | null,
+    reason?: string
+  ) => {
+    try {
+      const res = await api.transferConversation(conversationId, targetUserId ?? null, reason);
+      if (res.conversation) {
+        updateActiveTenant((tenant) => ({
+          ...tenant,
+          conversations: tenant.conversations.map((c) =>
+            c.id === conversationId ? res.conversation : c
+          ),
+        }));
+      }
+      showToast(
+        targetUserId
+          ? 'Atendimento transferido com histórico e protocolo preservados!'
+          : 'Atendimento distribuído via fila Round Robin!'
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Erro ao transferir atendimento.');
+      throw err;
     }
   };
 
@@ -962,6 +1104,11 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
         authLoading,
         login,
         registerTenant,
+        verifyEmailCode,
+        acceptTeamInvite,
+        toggleMyQueueAvailability,
+        transferConversation,
+        showToast,
         refreshWorkspace: loadWorkspaceFromBackend,
         logout,
         tenants,

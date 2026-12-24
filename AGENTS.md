@@ -160,12 +160,12 @@ foclient/
 
 Todos os modelos de negócio possuem `tenantId` indexado com `onDelete: Cascade`:
 
-- **Core & Acesso:** `Tenant` (com `businessNiche`, `onboardingCompleted`, `onboardingStep`, `onboardingDraft`), `User` (`Role`: `SUPER_ADMIN | TENANT_ADMIN | MANAGER | AGENT`), `AuditLog`.
-- **WhatsApp & Inbox:** `WhatsAppInstance` (`BAILEYS | OPENWA | META_CLOUD_API`), `WhatsAppAuthKey` (sessão Baileys criptografada AES-256-GCM no Neon), `Contact` (com `phoneNormalized`, `stage`, `lgpdConsent`, `lgpdStatus`), `Conversation` (`BOT | OPEN | PENDING | CLOSED`, `aiSummary`, `aiContext` JSON), `Message` (`CONTACT | AGENT | AI | INTERNAL_NOTE`, `aiRating`, `aiFeedbackNote`).
-- **CRM & Financeiro:** `Deal` (`novo_lead | qualificado_ia | proposta_enviada | aguardando_pagamento | ganho`), `PixCharge` (`PENDING | PAID | EXPIRED`), `BillingInvoice`.
-- **IA, RAG & Telemetria:** `AIAgent` (prompt, tom, `knowledgeDocuments` JSON, `businessProfile` JSON, `llmProvider`, `llmModel`, fallback, chaves criptografadas, `skillVersion`), `AIUnansweredQuestion` (fila de enriquecimento `PENDING | APPROVED | IGNORED`), `HealthInsurance` (convênios aceitos/cobertura/restrições), `LLMUsageLog`.
-- **Agenda Inteligente:** `ScheduleConfig` (`businessHours`, `reminderHoursBefore`, `reminderMinutesBefore`, flags de permissão IA e WhatsApp), `Unit` (com `businessHours`), `Professional`, `ProfessionalUnitSchedule` (multi-unidade × horários por local), `ScheduleService`, `ScheduleBlock`, `Appointment` (`SCHEDULED | CONFIRMED | IN_PROGRESS | COMPLETED | CANCELLED | NO_SHOW`, soft delete via `deletedAt`), `AppointmentAudit`, `AppointmentNotification` (`CONFIRMATION | REMINDER | RESCHEDULE | CANCELLATION | UPDATE`, `reminderOffsetHours`, `reminderOffsetMinutes`, `dedupeKey`).
-- **Fila de Encaixes & Óticas (Fase 2):** `WaitlistEntry`, `WaitlistOffer`, `Supplier`, `OpticalOrder` (com `stageHistory`), `SupplierOrderApproval` (`PENDING | APPROVED_SENT | FAILED_SEND | REJECTED`).
+- **Core & Acesso:** `Tenant` (nicho, onboarding, trial 30d, cartão tokenizado, `roundRobinCursor`), `User` (`Role`, `emailVerified`, `isAvailableForQueue`, `isOnVacation`, `permissions`, convite seguro), `AuditLog`.
+- **WhatsApp & Inbox:** `WhatsAppInstance`, `WhatsAppAuthKey` (AES-256-GCM), `Contact` (LGPD), `Conversation` (`assignedUserId`, `aiContext` JSON), `Message` (`aiRating`).
+- **CRM, Protocolos & Financeiro:** `Deal`, `ServiceProtocol` (protocolo único `PROT-YYYY-NNNN` vinculando cliente/serviço/agendamento/profissional, orçamento presencial vs. venda vs. recebido), `PixCharge`, `BillingInvoice`.
+- **IA, RAG & Telemetria:** `AIAgent`, `AIUnansweredQuestion`, `HealthInsurance`, `LLMUsageLog`.
+- **Agenda & Fila de Encaixes:** `ScheduleConfig`, `Unit` (CEP estruturado, `businessHours`, `holidays` JSON), `Professional` (`userId` opcional), `ProfessionalUnitSchedule`, `ScheduleService` (`requiresInPersonQuote`), `ScheduleBlock`, `Appointment`, `AppointmentAudit`, `AppointmentNotification`, `WaitlistEntry`, `WaitlistOffer`.
+- **Óticas & Campanhas:** `Supplier`, `OpticalOrder`, `SupplierOrderApproval`, `Campaign`, `AutomationFlow/Run/RunLog`, `MediaTemplateAsset`, `AIPolicyConfig`, `BenefitCoupon`, `ReferralProgramEvent`, `AgentTask`.
 
 ---
 
@@ -175,16 +175,18 @@ Documentação interativa completa em `http://localhost:3333/docs` (Swagger/Open
 
 ### Principais Grupos de Endpoints (`/api/...`)
 - **System:** `GET /api/health`
-- **Auth & Tenants (`auth.routes.ts`):** `POST /api/auth/login`, `/register`, `/refresh`, `GET /api/auth/me`, `GET /api/tenants`, `POST /api/tenants/switch`
-- **Onboarding por Profissão (`onboarding.routes.ts`):** `GET /api/onboarding/catalog`, `GET /api/onboarding/state`, `PUT /api/onboarding/draft`, `POST /api/onboarding/complete`
+- **Auth & Tenants (`auth.routes.ts`):** `POST /api/auth/login`, `/register` (30 dias grátis + código 6 dígitos), `/verify-email`, `/resend-verification`, `/accept-invite`, `/refresh`, `GET /api/auth/me`, `GET /api/tenants`, `POST /api/tenants/switch`
+- **Configurações da Empresa & CEP (`onboarding.routes.ts`):** `GET /api/utils/cep/:cep`, `GET /api/onboarding/catalog`, `GET /api/onboarding/state`, `PUT /api/onboarding/draft`, `POST /api/onboarding/complete`
+- **Equipe, Permissões & Fila (`team.routes.ts`):** `GET|POST /api/team/members`, `PUT /api/team/members/:id`, `POST /api/team/members/:id/invite`, `PATCH /api/team/me/availability`, `POST /api/team/members/:id/reassign`
+- **Protocolos & Financeiro de Serviços (`protocols.routes.ts`):** `GET|POST /api/protocols`, `PUT /api/protocols/:id`, `GET /api/protocols/financial-summary`
 - **Dashboard (`dashboard.routes.ts`):** `GET /api/dashboard/metrics`
-- **Conversas (`conversations.routes.ts`):** `GET /api/conversations`, `POST /open`, `GET|POST /:id/messages`, `POST /:id/handoff`, `PATCH /:id/messages/:messageId/feedback`, `DELETE /:id`
+- **Conversas (`conversations.routes.ts`):** `GET /api/conversations` (filtrado para `AGENT`), `POST /open`, `GET|POST /:id/messages`, `POST /:id/handoff`, `POST /:id/transfer`, `PATCH /:id/messages/:messageId/feedback`, `DELETE /:id`
 - **WhatsApp (`whatsapp.routes.ts`):** `GET /api/whatsapp/status`, `POST /connect`, `/disconnect`, `/send`, `PATCH /provider`
 - **CRM & Contatos (`deals.routes.ts`, `contacts.routes.ts`):** CRUD de `/api/deals` + `PATCH /:id/stage`; CRUD de `/api/contacts` + `/import`, `/:id/anonymize`, `/export`
 - **Agentes de IA & LLM (`ai-agents.routes.ts`):** `GET|PUT /api/ai-agents`, `/knowledge`, `/simulate`, `/enrichment` (`approve`/`ignore`), CRUD `/insurances`, `GET /llm/models`, `PUT /llm/config`, `GET /llm/usage`, `GET|PUT /skills`
 - **Agenda & Fila de Encaixes (`schedule.routes.ts`):** `/bootstrap`, `/availability`, CRUD `/appointments` (`reschedule`, `status`, `cancel`, `send-reminder`), `/audit`, `/notifications` (`/process`), `GET|PUT /config`, CRUD `/units`, `/professionals`, `/services`, `/blocks` (`preview`, `notify-affected`), CRUD `/waitlist` + `/waitlist/metrics`
 - **Óticas (`optical.routes.ts`):** `/overview`, CRUD `/suppliers`, CRUD `/orders` (`/:id/stage`), `/approvals` (`approve`/`reject`)
-- **Billing & Pix (`billing.routes.ts`):** `GET|PATCH /api/billing/subscription`, `POST /api/pix/generate`, `POST /api/pix/webhook`
+- **Billing & Pix (`billing.routes.ts`):** `GET /api/public/plans` (público), `GET|PATCH /api/billing/subscription`, `POST /api/billing/subscription/payment-method`, `POST /api/billing/subscription/cancel-trial`, `POST /api/pix/generate`, `POST /api/pix/webhook`
 
 ### Eventos Socket.io (salas `tenant:<tenantId>`)
 - Cliente → Servidor: `tenant:join` (troca de sala para `SUPER_ADMIN`).
@@ -216,10 +218,7 @@ Documentação interativa completa em `http://localhost:3333/docs` (Swagger/Open
 
 ## 10. Estado Atual e Changelog Recente
 
-- **Fase 2 consolidada (`f564498`, `b306e27`):** `Waitlist`, fornecedores/pedidos com aprovação WhatsApp, Multi-LLM (Gemini + OpenRouter + seletor no chat), skills modulares, áudio, exclusão de conversas, lembrete manual, batching 3,5s e Gemini 3.1 Flash-Lite.
-- **Agenda & IA (2026-12-04 / 2026-12-05):** matching de convênios/serviços, desambiguação numérica vs. data, lembretes em minutos (`reminderMinutesBefore`), JID `@lid` no Baileys, confirmação visual de presença, triagem obrigatória de serviço, reagendamento combinado, áudio sem transcrição determinístico, handoff real e aba `Ações da IA` na Agenda (`FEEDBACK`, `NO_SHOW_RECOVERY`).
-- **CoArena, Fornecedores & Campanhas (2026-12-07):** provedor **CoArena** (`ergo-1-0`), menu **Fornecedores**, 9 models multi-tenant (`Campaign`, `AutomationFlow/Run/RunLog`, `MediaTemplateAsset`, `AIPolicyConfig`, `BenefitCoupon`, `ReferralProgramEvent`, `AgentTask`), motor zero-token (`automation-engine.service.ts`), guardrails (`ai-policy-guard.service.ts`), indicações (`referral.service.ts`), `/api/campaigns/*` e `CampaignsScreen.tsx`.
-- **CARD-02 — Onboarding por Profissão (2026-12-22):** `Tenant` (`businessNiche`, `onboarding*`), `Unit.businessHours`, `ProfessionalUnitSchedule`; `onboarding.service/routes.ts` (`/api/onboarding/*`), `PUT /api/schedule/*/:id`, slots multi-unidade e `OnboardingWizardScreen.tsx` (4 nichos).
-- **Deploy Produção (2026-12-23):** Front-end em **`https://foclient.com`** (HostGator Plano M, `frontend/public/.htaccess` SPA); Back-end em **`https://api.foclient.com`** (Render Free Docker `node:22-slim` via `backend/Dockerfile`, `render.yaml`, branch `deploy/production`, CNAME HostGator, Neon PostgreSQL, monitor UptimeRobot 5min e sessão Baileys persistida criptografada no Neon via `prismaAuthState.ts`).
-- **WhatsApp Baileys 7.3.0 & Envio Direto (2026-12-24):** Upgrade `@whiskeysockets/baileys` (`6.7.24 -> 7.3.0`) corrigindo `400 bad-request` no `sendMessage` (LID/USync/dedupe de dispositivos) e travamento em `CONNECTING` (`unexpected-response` no WebSocket); guard timeout de 25s no handshake, retry com lookup fresco de JID/9º dígito, tratamento explícito de erro em `POST /api/whatsapp/send` (HTTP 502 com causa) e exibição do `message` real no cliente REST (`frontend/src/services/api.ts`).
-- **Identidade Visual & Favicon Oficial (2026-12-24):** Favicon oficial (`favicon.ico`, `favicon.png`, `favicon-32x32.png`, `apple-touch-icon.png`) em `frontend/public/` + `frontend/index.html`, logo oficial claro/escuro (`foclient-logo.png`, `foclient-logo-dark.png`, `foclient-icon.png`) e componente `BrandLogo.tsx` aplicado em `AppShell`, `LoginScreen`, `OnboardingWizardScreen` e splash de `App.tsx`.
+- **Fase 2 & Agenda/IA (2026-12-04 a 12-07):** `Waitlist`, Óticas/Fornecedores, Multi-LLM (Gemini, OpenRouter, CoArena), skills modulares, áudio, exclusão de conversas, lembretes em minutos, batching 3,5s, JID `@lid`, Campanhas/Automações zero-token e guardrails de IA.
+- **CARD-02 Onboarding & Produção (2026-12-22 a 12-23):** Onboarding 4 nichos, multi-unidade (`ProfessionalUnitSchedule`), deploy front-end (`https://foclient.com`, HostGator) + back-end (`https://api.foclient.com`, Render Docker + Neon + sessão Baileys criptografada no Neon).
+- **WhatsApp Baileys 7.3.0 & Identidade Visual (2026-12-24):** Upgrade Baileys `7.3.0`, guard timeout 25s, retry de JID, erro explícito HTTP 502; favicon oficial + `BrandLogo.tsx` (claro/escuro) + workflow FTPS `.github/workflows/deploy-frontend-hostgator.yml`.
+- **Consolidação Testes 24/12/2026 (2026-12-24):** Cadastro vazio com e-mail pessoal/corporativo, confirmação por código 6 dígitos e teste grátis 30d com cartão tokenizado + `PublicPlansScreen.tsx` e cancelamento sem cobrança; **Configurações da Empresa** (engrenagem) com busca de CEP (`cep.service.ts`) e feriados por unidade respeitados pela Agenda/IA; orçamento presencial sempre "Sob consulta"; contas individuais/convite (`team.routes.ts`, `TeamAccountsPanel.tsx`), admin na fila, férias/remanejamento, Round Robin atômico (`queue-routing.service.ts`) e isolamento RBAC para `AGENT`; protocolos únicos (`ServiceProtocol`, `protocols.routes.ts`, `ProtocolEditModal.tsx`) na ficha do cliente e aba financeira separada da assinatura SaaS; persistência do modo escuro no F5 e barras sticky + scroll/destaque em listas.

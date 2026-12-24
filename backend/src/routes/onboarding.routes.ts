@@ -1,6 +1,7 @@
 import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { authenticate, requireRoles } from '../middlewares/auth';
+import { lookupBrazilianCep } from '../services/cep.service';
 import {
   BusinessNiche,
   completeTenantOnboarding,
@@ -20,6 +21,17 @@ const dayHoursSchema = z.object({
 });
 
 const businessHoursSchema = z.record(z.string(), dayHoursSchema);
+
+const unitHolidaySchema = z.object({
+  id: z.string().min(1).optional(),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Data do feriado deve estar no formato YYYY-MM-DD.'),
+  name: z.string().trim().min(2, 'Informe o nome do feriado.'),
+  isOpen: z.boolean().default(false),
+  open: z.string().regex(/^\d{2}:\d{2}$/).optional().or(z.literal('')),
+  close: z.string().regex(/^\d{2}:\d{2}$/).optional().or(z.literal('')),
+  breakStart: z.string().regex(/^\d{2}:\d{2}$/).optional().or(z.literal('')),
+  breakEnd: z.string().regex(/^\d{2}:\d{2}$/).optional().or(z.literal('')),
+});
 
 const draftSchema = z.object({
   step: z.coerce.number().int().min(1).max(5),
@@ -42,8 +54,16 @@ const completeSchema = z.object({
         tempKey: z.string().min(1),
         name: z.string().min(2, 'Informe o nome da unidade.'),
         address: z.string().optional().default(''),
+        cep: z.string().optional().default(''),
+        street: z.string().optional().default(''),
+        number: z.string().optional().default(''),
+        complement: z.string().optional().default(''),
+        neighborhood: z.string().optional().default(''),
+        city: z.string().optional().default(''),
+        state: z.string().optional().default(''),
         phone: z.string().optional().default(''),
         businessHours: businessHoursSchema,
+        holidays: z.array(unitHolidaySchema).optional().default([]),
       })
     )
     .min(1, 'Cadastre ao menos uma unidade de atendimento.'),
@@ -100,6 +120,30 @@ function sanitizeHours(raw: Record<string, any>) {
 }
 
 export async function onboardingRoutes(app: FastifyInstance): Promise<void> {
+  // CEP lookup utility (ViaCEP + BrasilAPI fallback with clean PT-BR error messages)
+  app.get(
+    '/api/utils/cep/:cep',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['Onboarding'],
+        summary: 'Consulta endereço brasileiro por CEP (ViaCEP com fallback BrasilAPI)',
+      },
+    },
+    async (request, reply) => {
+      const { cep } = request.params as { cep: string };
+      try {
+        const address = await lookupBrazilianCep(cep);
+        return reply.send({ address });
+      } catch (err: any) {
+        const statusCode = err?.statusCode || 400;
+        return reply.status(statusCode).send({
+          error: err?.message || 'Não foi possível consultar o CEP.',
+        });
+      }
+    }
+  );
+
   // Public catalog of the 4 MVP niches + adaptive templates
   app.get(
     '/api/onboarding/catalog',

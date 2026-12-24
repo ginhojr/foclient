@@ -16,9 +16,9 @@ import {
   Moon,
   QrCode,
   Search,
+  Settings,
   ShieldCheck,
   Smartphone,
-  Sparkles,
   Sun,
   Truck,
   Users,
@@ -71,8 +71,8 @@ const SCREEN_META: Record<ScreenId, { title: string; subtitle: string }> = {
     subtitle: 'Consumo da assinatura SaaS e histórico de recebimentos Pix',
   },
   onboarding: {
-    title: 'Onboarding & Perfil da Empresa',
-    subtitle: 'Configure nicho, unidades, horários, serviços e equipe sincronizados com a IA',
+    title: 'Configurações da Empresa',
+    subtitle: 'Configure perfil, unidades, CEP, feriados, serviços, profissionais e contas de acesso',
   },
   'super-admin': {
     title: 'Painel Super Admin',
@@ -105,6 +105,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     markAllNotificationsRead,
     openNotification,
     dismissToast,
+    toggleMyQueueAvailability,
   } = useFoclient();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -148,7 +149,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     },
     { id: 'billing', label: 'Financeiro & Planos', icon: CreditCard },
     ...(user?.role !== 'AGENT'
-      ? [{ id: 'onboarding' as ScreenId, label: 'Onboarding / Empresa', icon: Sparkles }]
+      ? [{ id: 'onboarding' as ScreenId, label: 'Configurações da Empresa', icon: Settings }]
       : []),
   ];
 
@@ -311,8 +312,36 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         )}
       </nav>
 
-      {/* Sidebar Footer: Real User Profile + Theme + Logout */}
-      <div className="p-3 border-t border-slate-200 dark:border-slate-800">
+      {/* Sidebar Footer: Real User Profile + Queue Status + Theme + Logout */}
+      <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+        {user && user.role !== 'SUPER_ADMIN' && (
+          <button
+            type="button"
+            onClick={toggleMyQueueAvailability}
+            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors ${
+              user.isAvailableForQueue !== false && !user.isOnVacation
+                ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-400'
+            }`}
+            title="Ative ou desative sua participação na fila circular de atendimento"
+          >
+            <span className="flex items-center gap-1.5 truncate">
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  user.isAvailableForQueue !== false && !user.isOnVacation
+                    ? 'bg-emerald-500'
+                    : 'bg-slate-400'
+                }`}
+              />
+              {user.isOnVacation
+                ? 'Em férias / ausente'
+                : user.isAvailableForQueue !== false
+                  ? 'Ativo na fila Round Robin'
+                  : 'Fora da fila de atendimento'}
+            </span>
+            <span className="text-[10px] underline shrink-0">Alterar</span>
+          </button>
+        )}
         <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 flex items-center justify-center text-xs font-semibold shrink-0">

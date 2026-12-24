@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { AppShell } from './components/AppShell';
 import { BrandLogo } from './components/BrandLogo';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
@@ -13,6 +13,7 @@ import { KanbanScreen } from './components/screens/KanbanScreen';
 import { LoginScreen } from './components/screens/LoginScreen';
 import { OnboardingWizardScreen } from './components/screens/OnboardingWizardScreen';
 import { OpticsScreen } from './components/screens/OpticsScreen';
+import { PublicPlansScreen } from './components/screens/PublicPlansScreen';
 import { ScheduleScreen } from './components/screens/ScheduleScreen';
 import { SuperAdminScreen } from './components/screens/SuperAdminScreen';
 import { FoclientProvider, useFoclient } from './context/FoclientContext';
@@ -52,6 +53,11 @@ function ActiveScreenRouter() {
 
 function AuthenticatedAppGate() {
   const { user, authReady, activeTenant } = useFoclient();
+  const [publicView, setPublicView] = useState<'auth' | 'plans'>(() =>
+    typeof window !== 'undefined' && window.location.pathname.includes('/planos') ? 'plans' : 'auth'
+  );
+  const [initialAuthMode, setInitialAuthMode] = useState<'login' | 'register'>('login');
+  const [preselectedPlan, setPreselectedPlan] = useState<'STARTER' | 'GROWTH' | 'SCALE'>('GROWTH');
 
   if (!authReady) {
     return (
@@ -63,7 +69,28 @@ function AuthenticatedAppGate() {
   }
 
   if (!user) {
-    return <LoginScreen />;
+    if (publicView === 'plans') {
+      return (
+        <PublicPlansScreen
+          onSelectPlan={(planId) => {
+            setPreselectedPlan(planId);
+            setInitialAuthMode('register');
+            setPublicView('auth');
+          }}
+          onBackToLogin={() => {
+            setInitialAuthMode('login');
+            setPublicView('auth');
+          }}
+        />
+      );
+    }
+    return (
+      <LoginScreen
+        initialMode={initialAuthMode}
+        initialPlan={preselectedPlan}
+        onOpenPlans={() => setPublicView('plans')}
+      />
+    );
   }
 
   // Force guided intelligent onboarding immediately after creating a new tenant account

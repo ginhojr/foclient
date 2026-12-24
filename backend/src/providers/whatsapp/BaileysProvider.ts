@@ -15,6 +15,7 @@ import { prisma } from '../../lib/prisma';
 import { emitToTenant } from '../../lib/socket';
 import { generateAgentReply } from '../../services/ai.service';
 import { transcribeWhatsAppAudio } from '../../services/audio-transcription.service';
+import { assignConversationRoundRobin } from '../../services/queue-routing.service';
 import {
   formatPhoneDisplay,
   normalizePhoneDigits,
@@ -684,6 +685,7 @@ export class BaileysProvider implements IWhatsAppProvider {
     const fullConv = await prisma.conversation.findUnique({
       where: { id: conversation.id },
       include: {
+        assignedUser: { select: { id: true, name: true, role: true } },
         messages: {
           include: { pixCharge: true },
           orderBy: { createdAt: 'asc' },
@@ -808,13 +810,16 @@ export class BaileysProvider implements IWhatsAppProvider {
     });
 
     if (aiResult.triggeredHandoff) {
-      await prisma.conversation.update({
-        where: { id: conv.id },
-        data: {
-          status: 'PENDING',
-          lastMessageAt: new Date(),
-        },
+      // Distribute atomically via Round Robin to next active & available attendant (or leave pending in queue)
+      const rr = await assignConversationRoundRobin({
+        tenantId,
+        conversationId: conv.id,
+        reason: `Transbordo automático IA (${contactName})`,
       });
+
+      const handoffNote = rr.assignedUser
+        ? `Transbordo automático acionado: ${contactName} encaminhado(a) para ${rr.assignedUser.name}.`
+        : `Transbordo automático acionado: ${contactName} aguardando na fila (nenhum atendente disponível no momento).`;
 
       await prisma.message.create({
         data: {
@@ -822,7 +827,7 @@ export class BaileysProvider implements IWhatsAppProvider {
           conversationId: conv.id,
           senderType: 'INTERNAL_NOTE',
           senderName: 'Controle de Transbordo IA',
-          content: `Transbordo automático acionado: ${contactName} solicitou humano ou demonstrou urgência.`,
+          content: handoffNote,
         },
       });
 
@@ -830,6 +835,8 @@ export class BaileysProvider implements IWhatsAppProvider {
         tenantId,
         conversationId: conv.id,
         contactName,
+        assignedUserId: rr.assignedUser?.id ?? null,
+        assignedUserName: rr.assignedUser?.name ?? null,
         reason: combinedUserMessage,
       });
     } else {
@@ -842,6 +849,7 @@ export class BaileysProvider implements IWhatsAppProvider {
     const updatedConv = await prisma.conversation.findUnique({
       where: { id: conv.id },
       include: {
+        assignedUser: { select: { id: true, name: true, role: true } },
         messages: {
           include: { pixCharge: true },
           orderBy: { createdAt: 'asc' },

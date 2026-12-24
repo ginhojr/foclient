@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import {
   Download,
   FileSpreadsheet,
+  FileText,
+  Loader2,
   MessageSquare,
   Plus,
   Search,
@@ -14,12 +16,14 @@ import {
 } from 'lucide-react';
 import { useFoclient } from '../../context/FoclientContext';
 import { api } from '../../services/api';
-import { Contact, CrmStage } from '../../types/foclient';
+import { Contact, CrmStage, ServiceProtocol } from '../../types/foclient';
 import {
   exportContactsToCSV,
   filterContacts,
+  formatBRL,
   getStageLabel,
 } from '../../utils/foclientLogic';
+import { ProtocolEditModal } from './ProtocolEditModal';
 
 const SAMPLE_CSV_IMPORT = [
   {
@@ -57,6 +61,50 @@ export function ContactsScreen() {
   const [newContactModalOpen, setNewContactModalOpen] = useState(false);
   const [anonymizeTarget, setAnonymizeTarget] = useState<Contact | null>(null);
   const [csvFileName, setCsvFileName] = useState('leads_novembro_2026.csv');
+
+  // Ficha do Cliente & Protocolos
+  const [profileContact, setProfileContact] = useState<Contact | null>(null);
+  const [contactProtocols, setContactProtocols] = useState<ServiceProtocol[]>([]);
+  const [loadingProtocols, setLoadingProtocols] = useState(false);
+  const [editingProtocol, setEditingProtocol] = useState<ServiceProtocol | null>(null);
+  const [newProtoServiceName, setNewProtoServiceName] = useState('');
+  const [newProtoInPerson, setNewProtoInPerson] = useState(true);
+  const [newProtoAmount, setNewProtoAmount] = useState('');
+  const [creatingProtocol, setCreatingProtocol] = useState(false);
+
+  const openContactProfile = async (contact: Contact) => {
+    setProfileContact(contact);
+    setLoadingProtocols(true);
+    try {
+      const res = await api.getProtocols({ contactId: contact.id });
+      setContactProtocols(res.protocols || []);
+    } catch {
+      setContactProtocols([]);
+    } finally {
+      setLoadingProtocols(false);
+    }
+  };
+
+  const handleCreateProtocolForContact = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profileContact || creatingProtocol || !newProtoServiceName.trim()) return;
+    setCreatingProtocol(true);
+    try {
+      const res = await api.createProtocol({
+        contactId: profileContact.id,
+        serviceName: newProtoServiceName.trim(),
+        isInPersonQuote: newProtoInPerson,
+        quotedAmount: newProtoInPerson ? 0 : Number(newProtoAmount) || 0,
+      });
+      if (res.protocol) {
+        setContactProtocols((prev) => [res.protocol, ...prev]);
+      }
+      setNewProtoServiceName('');
+      setNewProtoAmount('');
+    } finally {
+      setCreatingProtocol(false);
+    }
+  };
 
   // Form state para novo cliente
   const [newName, setNewName] = useState('');
@@ -295,6 +343,15 @@ export function ContactsScreen() {
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openContactProfile(contact)}
+                          aria-label={`Abrir ficha e protocolos de ${contact.name}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-800 text-xs font-medium text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition-colors"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          <span>Protocolos</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => openContactInChat(contact.id)}
@@ -608,6 +665,171 @@ export function ContactsScreen() {
             </form>
           </div>
         </div>
+      )}
+
+      {/* Ficha do Cliente & Protocolos */}
+      {profileContact && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-[1px]"
+          onClick={() => setProfileContact(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl p-5 space-y-4 text-xs"
+          >
+            <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  Ficha do Cliente — {profileContact.name}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  {profileContact.phone} {profileContact.email ? `· ${profileContact.email}` : ''} · Etapa:{' '}
+                  <strong>{getStageLabel(profileContact.stage)}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProfileContact(null)}
+                className="p-1 text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleCreateProtocolForContact}
+              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 space-y-2.5"
+            >
+              <p className="font-bold text-slate-800 dark:text-slate-200">
+                Abrir Novo Protocolo de Atendimento / Orçamento
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                <input
+                  type="text"
+                  required
+                  value={newProtoServiceName}
+                  onChange={(e) => setNewProtoServiceName(e.target.value)}
+                  placeholder="Serviço ou avaliação (ex.: Revisão de Freios)"
+                  className="sm:col-span-6 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  disabled={newProtoInPerson}
+                  value={newProtoInPerson ? '' : newProtoAmount}
+                  onChange={(e) => setNewProtoAmount(e.target.value)}
+                  placeholder={newProtoInPerson ? 'Sob consulta' : 'Valor R$'}
+                  className="sm:col-span-3 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 disabled:opacity-50"
+                />
+                <button
+                  type="submit"
+                  disabled={creatingProtocol}
+                  className="sm:col-span-3 px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-semibold"
+                >
+                  {creatingProtocol ? 'Gerando...' : '+ Novo Protocolo'}
+                </button>
+              </div>
+              <label className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newProtoInPerson}
+                  onChange={(e) => setNewProtoInPerson(e.target.checked)}
+                />
+                Orçamento presencial (definir valor final após avaliação)
+              </label>
+            </form>
+
+            <div className="space-y-2.5">
+              <p className="font-bold text-slate-900 dark:text-white">
+                Protocolos Vinculados ({contactProtocols.length})
+              </p>
+              {loadingProtocols ? (
+                <div className="py-6 flex items-center justify-center gap-2 text-slate-500">
+                  <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+                  <span>Carregando protocolos...</span>
+                </div>
+              ) : contactProtocols.length === 0 ? (
+                <p className="p-6 text-center rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-slate-500">
+                  Nenhum protocolo registrado para este cliente ainda. Agendamentos geram protocolo automaticamente.
+                </p>
+              ) : (
+                contactProtocols.map((proto) => (
+                  <div
+                    key={proto.id}
+                    className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">
+                          {proto.code}
+                        </span>
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          {proto.serviceName}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                            proto.quoteStatus === 'APPROVED'
+                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                              : proto.quoteStatus === 'REJECTED'
+                                ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300'
+                                : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                          }`}
+                        >
+                          Orçamento:{' '}
+                          {proto.quoteStatus === 'APPROVED'
+                            ? 'Aprovado'
+                            : proto.quoteStatus === 'REJECTED'
+                              ? 'Recusado'
+                              : 'Pendente'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Negociado:{' '}
+                        <strong className="text-slate-800 dark:text-slate-200">
+                          {proto.negotiatedAmount > 0
+                            ? formatBRL(proto.negotiatedAmount)
+                            : proto.isInPersonQuote
+                              ? 'Sob consulta'
+                              : formatBRL(proto.quotedAmount)}
+                        </strong>{' '}
+                        · Recebido:{' '}
+                        <strong className="text-emerald-600 dark:text-emerald-400">
+                          {formatBRL(proto.amountReceived)}
+                        </strong>
+                        {proto.professionalName ? ` · Prof.: ${proto.professionalName}` : ''}
+                      </p>
+                      {proto.notes && (
+                        <p className="text-[11px] text-slate-500 italic">{proto.notes}</p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setEditingProtocol(proto)}
+                      className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold shrink-0"
+                    >
+                      Atualizar Orçamento / Recebimento
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {editingProtocol && (
+        <ProtocolEditModal
+          protocol={editingProtocol}
+          onClose={() => setEditingProtocol(null)}
+          onSaved={(updated) => {
+            setContactProtocols((prev) =>
+              prev.map((p) => (p.id === updated.id ? updated : p))
+            );
+          }}
+        />
       )}
     </div>
   );

@@ -869,10 +869,10 @@ export async function generateAgentReply(params: {
       .join('\n');
 
     const priceLabel = matchedService.requiresInPersonQuote
-      ? 'orçamento presencial'
+      ? 'sob consulta (orçamento presencial após avaliação)'
       : matchedService.price > 0
         ? formatBRL(matchedService.price)
-        : 'consulte valor';
+        : 'sob consulta';
 
     return finalize({
       text:
@@ -1001,7 +1001,7 @@ export async function generateAgentReply(params: {
       ? services
           .map(
             (s) =>
-              `- ${s.name} (${s.durationMinutes} min, ${s.requiresInPersonQuote ? 'orçamento presencial' : s.price > 0 ? formatBRL(s.price) : 'consulte'}): ${s.description}`
+              `- ${s.name} (${s.durationMinutes} min, ${s.requiresInPersonQuote ? 'SOB CONSULTA — orçamento presencial após avaliação, NUNCA informe R$ 0 ou gratuito' : s.price > 0 ? formatBRL(s.price) : 'sob consulta'}): ${s.description}`
           )
           .join('\n')
       : 'Nenhum serviço cadastrado.';
@@ -1031,7 +1031,18 @@ export async function generateAgentReply(params: {
                 ? rawUnitHours
                 : globalBizHours
             );
-            return `- ${u.name}${u.address ? `: ${u.address}` : ''}${u.phone ? ` · Tel: ${u.phone}` : ''} | Horário: ${uHours}`;
+            const rawHolidays = Array.isArray((u as any).holidays) ? ((u as any).holidays as any[]) : [];
+            const holidaySummary =
+              rawHolidays.length > 0
+                ? ` | Feriados configurados: ${rawHolidays
+                    .map((h) =>
+                      h.isOpen
+                        ? `${h.date} (${h.name}: aberto ${h.open || '08:00'}–${h.close || '18:00'})`
+                        : `${h.date} (${h.name}: FECHADA)`
+                    )
+                    .join(', ')}`
+                : '';
+            return `- ${u.name}${u.address ? `: ${u.address}` : ''}${u.phone ? ` · Tel: ${u.phone}` : ''} | Horário: ${uHours}${holidaySummary}`;
           })
           .join('\n')
       : '';
@@ -1066,7 +1077,7 @@ export async function generateAgentReply(params: {
     ctx.introduced
       ? 'VOCÊ JÁ SE APRESENTOU NESTA CONVERSA. NÃO repita saudações nem se apresente de novo.'
       : 'Apresente-se brevemente em 1 frase.',
-    'REGRA ABSOLUTA DE AGENDA E EQUIPE: Você NÃO tem permissão para gravar agendamentos diretamente. NUNCA diga "Agendamento confirmado" nem afirme que marcou ou reservou um horário. NUNCA mencione nem confirme disponibilidade com um profissional que NÃO esteja na lista "Profissionais" abaixo — se o cliente citar um nome que não existe na lista, informe educadamente e apresente apenas os profissionais reais cadastrados. Se o cliente ainda não informou qual serviço deseja, PERGUNTE primeiro qual serviço ele procura antes de sugerir horários.',
+    'REGRA ABSOLUTA DE AGENDA, PREÇOS E EQUIPE: Você NÃO tem permissão para gravar agendamentos diretamente. NUNCA diga "Agendamento confirmado" nem afirme que marcou ou reservou um horário. NUNCA mencione nem confirme disponibilidade com um profissional que NÃO esteja na lista "Profissionais" abaixo. Respeite os feriados configurados em cada unidade (em feriado FECHADO, nunca ofereça horários). Para serviços marcados como SOB CONSULTA / orçamento presencial, NUNCA diga R$ 0 nem gratuito e NUNCA prometa preço fixo incompatível com o veículo/peça/caso — informe que o valor é sob consulta após avaliação presencial e ofereça agendar a avaliação. Ofereça SOMENTE serviços cadastrados na lista abaixo.',
     `Serviços:\n${servicesContext}`,
     `Profissionais:\n${professionalsContext}`,
     unitsContext ? `Unidades:\n${unitsContext}` : '',

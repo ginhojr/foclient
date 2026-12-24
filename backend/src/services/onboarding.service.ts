@@ -2,7 +2,18 @@ import { Prisma } from '@prisma/client';
 import { recordAuditLog } from '../lib/audit';
 import { prisma } from '../lib/prisma';
 import { emitToTenant } from '../lib/socket';
-import { BusinessHoursMap, DayHoursConfig, DEFAULT_BUSINESS_HOURS } from './schedule.service';
+import { composeUnitAddress, formatCep } from './cep.service';
+import type { BusinessHoursMap, DayHoursConfig, UnitHoliday } from './schedule.service';
+
+const DEFAULT_ODONTO_BUSINESS_HOURS: BusinessHoursMap = {
+  '0': { enabled: false, open: '09:00', close: '13:00' },
+  '1': { enabled: true, open: '08:00', close: '18:00', breakStart: '12:00', breakEnd: '13:00' },
+  '2': { enabled: true, open: '08:00', close: '18:00', breakStart: '12:00', breakEnd: '13:00' },
+  '3': { enabled: true, open: '08:00', close: '18:00', breakStart: '12:00', breakEnd: '13:00' },
+  '4': { enabled: true, open: '08:00', close: '18:00', breakStart: '12:00', breakEnd: '13:00' },
+  '5': { enabled: true, open: '08:00', close: '18:00', breakStart: '12:00', breakEnd: '13:00' },
+  '6': { enabled: true, open: '08:00', close: '13:00' },
+};
 
 export type BusinessNiche = 'ODONTOLOGIA' | 'ESTETICA' | 'OTICA' | 'MECANICA';
 
@@ -86,7 +97,7 @@ export const MVP_NICHE_CATALOG: NicheCatalogItem[] = [
         color: '#8b5cf6',
       },
     ],
-    defaultBusinessHours: DEFAULT_BUSINESS_HOURS,
+    defaultBusinessHours: DEFAULT_ODONTO_BUSINESS_HOURS,
     defaultNicheAnswers: {
       acceptsInsurance: true,
       insuranceNames: ['Amil Dental', 'Bradesco Dental'],
@@ -400,8 +411,16 @@ export interface OnboardingUnitInput {
   tempKey: string;
   name: string;
   address?: string;
+  cep?: string;
+  street?: string;
+  number?: string;
+  complement?: string;
+  neighborhood?: string;
+  city?: string;
+  state?: string;
   phone?: string;
   businessHours: BusinessHoursMap;
+  holidays?: UnitHoliday[];
 }
 
 export interface OnboardingServiceInput {
@@ -653,25 +672,41 @@ export async function completeTenantOnboarding(params: {
 
     for (const u of data.units) {
       const existingId = u.id && existingUnitIds.has(u.id) ? u.id : undefined;
+      const composedAddress = composeUnitAddress(u);
+      const cleanHolidays = (u.holidays || []).map((h, i) => ({
+        id: h.id || `hol-${h.date}-${i}`,
+        date: h.date,
+        name: h.name.trim(),
+        isOpen: Boolean(h.isOpen),
+        ...(h.isOpen && h.open && h.close ? { open: h.open, close: h.close } : {}),
+        ...(h.isOpen && h.breakStart && h.breakEnd
+          ? { breakStart: h.breakStart, breakEnd: h.breakEnd }
+          : {}),
+      }));
+      const unitPayload = {
+        name: u.name.trim(),
+        address: composedAddress,
+        cep: formatCep(u.cep || ''),
+        street: (u.street || '').trim(),
+        number: (u.number || '').trim(),
+        complement: (u.complement || '').trim(),
+        neighborhood: (u.neighborhood || '').trim(),
+        city: (u.city || '').trim(),
+        state: (u.state || '').trim().toUpperCase(),
+        phone: (u.phone || '').trim(),
+        businessHours: u.businessHours as unknown as Prisma.InputJsonValue,
+        holidays: cleanHolidays as unknown as Prisma.InputJsonValue,
+        isActive: true,
+      };
       const record = existingId
         ? await tx.unit.update({
             where: { id: existingId },
-            data: {
-              name: u.name.trim(),
-              address: (u.address || '').trim(),
-              phone: (u.phone || '').trim(),
-              businessHours: u.businessHours as unknown as Prisma.InputJsonValue,
-              isActive: true,
-            },
+            data: unitPayload,
           })
         : await tx.unit.create({
             data: {
               tenantId,
-              name: u.name.trim(),
-              address: (u.address || '').trim(),
-              phone: (u.phone || '').trim(),
-              businessHours: u.businessHours as unknown as Prisma.InputJsonValue,
-              isActive: true,
+              ...unitPayload,
             },
           });
 

@@ -17,6 +17,16 @@ export function formatBRL(value: number): string {
   }).format(value);
 }
 
+export function formatServicePrice(price: number, requiresInPersonQuote?: boolean): string {
+  if (requiresInPersonQuote) {
+    return 'Sob consulta (orçamento presencial)';
+  }
+  if (!price || price <= 0) {
+    return 'Sob consulta';
+  }
+  return formatBRL(price);
+}
+
 export function formatCompactNumber(value: number): string {
   return new Intl.NumberFormat('pt-BR').format(value);
 }

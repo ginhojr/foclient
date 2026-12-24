@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -6,6 +6,7 @@ import {
   Bot,
   Building2,
   Calendar,
+  CalendarOff,
   Check,
   CheckCircle2,
   Clock,
@@ -14,8 +15,11 @@ import {
   HeartPulse,
   Loader2,
   LogOut,
+  MapPin,
   Plus,
   Save,
+  Search,
+  Settings,
   Sparkles,
   Stethoscope,
   Trash2,
@@ -24,9 +28,10 @@ import {
 } from 'lucide-react';
 import { useFoclient } from '../../context/FoclientContext';
 import { api } from '../../services/api';
-import { BusinessNiche, DayHoursConfig } from '../../types/foclient';
-import { formatBRL } from '../../utils/foclientLogic';
+import { BusinessNiche, DayHoursConfig, UnitHoliday } from '../../types/foclient';
+import { formatBRL, formatServicePrice } from '../../utils/foclientLogic';
 import { BrandLogo } from '../BrandLogo';
+import { TeamAccountsPanel } from './TeamAccountsPanel';
 
 type BusinessHoursMap = Record<string, DayHoursConfig>;
 
@@ -56,8 +61,16 @@ interface UnitDraft {
   tempKey: string;
   name: string;
   address: string;
+  cep: string;
+  street: string;
+  number: string;
+  complement: string;
+  neighborhood: string;
+  city: string;
+  state: string;
   phone: string;
   businessHours: BusinessHoursMap;
+  holidays: UnitHoliday[];
 }
 
 interface ServiceDraft {
@@ -270,6 +283,118 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
   const [services, setServices] = useState<ServiceDraft[]>([]);
   const [professionals, setProfessionals] = useState<ProfessionalDraft[]>([]);
 
+  // UX: CEP lookup state, holiday inline inputs, scroll-to-new + highlight + anti-duplicate guard
+  const [cepLoadingByKey, setCepLoadingByKey] = useState<Record<string, boolean>>({});
+  const [cepFeedbackByKey, setCepFeedbackByKey] = useState<
+    Record<string, { type: 'ok' | 'err'; text: string }>
+  >({});
+  const [holidayFormByKey, setHolidayFormByKey] = useState<
+    Record<
+      string,
+      { date: string; name: string; isOpen: boolean; open: string; close: string }
+    >
+  >({});
+  const [highlightedItemKey, setHighlightedItemKey] = useState<string | null>(null);
+  const lastAddTsRef = useRef<number>(0);
+
+  const focusAndHighlightItem = (domId: string, itemKey: string) => {
+    setHighlightedItemKey(itemKey);
+    requestAnimationFrame(() => {
+      setTimeout(() => {
+        const el = document.getElementById(domId);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          const firstInput = el.querySelector('input[type="text"]') as HTMLInputElement | null;
+          if (firstInput) firstInput.focus({ preventScroll: true });
+        }
+      }, 60);
+    });
+    setTimeout(() => {
+      setHighlightedItemKey((cur) => (cur === itemKey ? null : cur));
+    }, 2600);
+  };
+
+  const canTriggerAdd = () => {
+    const now = Date.now();
+    if (now - lastAddTsRef.current < 450) return false;
+    lastAddTsRef.current = now;
+    return true;
+  };
+
+  const handleLookupUnitCep = async (unitKey: string, rawCep: string) => {
+    const digits = rawCep.replace(/\D/g, '');
+    if (digits.length !== 8) {
+      setCepFeedbackByKey((prev) => ({
+        ...prev,
+        [unitKey]: {
+          type: 'err',
+          text: 'Informe um CEP com 8 dígitos (ex.: 01310-100). Você também pode preencher manualmente.',
+        },
+      }));
+      return;
+    }
+
+    setCepLoadingByKey((prev) => ({ ...prev, [unitKey]: true }));
+    setCepFeedbackByKey((prev) => {
+      const next = { ...prev };
+      delete next[unitKey];
+      return next;
+    });
+
+    try {
+      const res = await api.lookupCep(digits);
+      const addr = res.address;
+      if (addr) {
+        setUnits((prev) =>
+          prev.map((u) => {
+            if (u.tempKey !== unitKey) return u;
+            const nextStreet = addr.street || u.street;
+            const nextNeighborhood = addr.neighborhood || u.neighborhood;
+            const nextCity = addr.city || u.city;
+            const nextState = addr.state || u.state;
+            const composed = [
+              [nextStreet, u.number ? `nº ${u.number}` : '', u.complement].filter(Boolean).join(', '),
+              [nextNeighborhood, nextCity && nextState ? `${nextCity}/${nextState}` : nextCity]
+                .filter(Boolean)
+                .join(' — '),
+              `CEP ${addr.cep}`,
+            ]
+              .filter(Boolean)
+              .join(' · ');
+            return {
+              ...u,
+              cep: addr.cep,
+              street: nextStreet,
+              neighborhood: nextNeighborhood,
+              city: nextCity,
+              state: nextState,
+              address: composed,
+            };
+          })
+        );
+        setCepFeedbackByKey((prev) => ({
+          ...prev,
+          [unitKey]: {
+            type: 'ok',
+            text: `Endereço preenchido (${addr.city}/${addr.state}). Complete o número e ajuste se necessário.`,
+          },
+        }));
+      }
+    } catch (err: any) {
+      setCepFeedbackByKey((prev) => ({
+        ...prev,
+        [unitKey]: {
+          type: 'err',
+          text:
+            err?.message ||
+            'CEP não encontrado ou serviço indisponível. Preencha o endereço manualmente.',
+        },
+      }));
+    } finally {
+      setCepLoadingByKey((prev) => ({ ...prev, [unitKey]: false }));
+    }
+  };
+
   const selectedNicheMeta = useMemo(
     () => niches.find((n) => n.id === businessNiche) ?? niches[0],
     [niches, businessNiche]
@@ -315,8 +440,16 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
               tempKey: u.tempKey || u.id || uid('unit'),
               name: u.name || '',
               address: u.address || '',
+              cep: u.cep || '',
+              street: u.street || '',
+              number: u.number || '',
+              complement: u.complement || '',
+              neighborhood: u.neighborhood || '',
+              city: u.city || '',
+              state: u.state || '',
               phone: u.phone || '',
               businessHours: cloneHours(u.businessHours),
+              holidays: Array.isArray(u.holidays) ? u.holidays : [],
             }))
           );
         } else if (Array.isArray(res.units) && res.units.length > 0) {
@@ -326,8 +459,16 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
               tempKey: u.id,
               name: u.name,
               address: u.address || '',
+              cep: u.cep || '',
+              street: u.street || '',
+              number: u.number || '',
+              complement: u.complement || '',
+              neighborhood: u.neighborhood || '',
+              city: u.city || '',
+              state: u.state || '',
               phone: u.phone || '',
               businessHours: cloneHours(u.businessHours || res.scheduleConfig?.businessHours),
+              holidays: Array.isArray(u.holidays) ? u.holidays : [],
             }))
           );
         } else {
@@ -336,8 +477,16 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
               tempKey: uid('unit'),
               name: 'Unidade Principal',
               address: '',
+              cep: '',
+              street: '',
+              number: '',
+              complement: '',
+              neighborhood: '',
+              city: '',
+              state: '',
               phone: res.whatsappNumber || '',
               businessHours: cloneHours(nicheMeta?.defaultBusinessHours),
+              holidays: [],
             },
           ]);
         }
@@ -655,8 +804,16 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
           tempKey: u.tempKey,
           name: u.name.trim(),
           address: u.address.trim(),
+          cep: u.cep.trim(),
+          street: u.street.trim(),
+          number: u.number.trim(),
+          complement: u.complement.trim(),
+          neighborhood: u.neighborhood.trim(),
+          city: u.city.trim(),
+          state: u.state.trim().toUpperCase(),
           phone: u.phone.trim(),
           businessHours: u.businessHours,
+          holidays: u.holidays || [],
         })),
         services: services.map((s) => ({
           id: s.id,
@@ -709,13 +866,13 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
     return (
       <div className="min-h-[60vh] flex flex-col items-center justify-center gap-3 text-slate-500 dark:text-slate-400">
         <Loader2 className="w-6 h-6 animate-spin text-indigo-600" />
-        <p className="text-sm font-medium">Preparando Onboarding Inteligente por Profissão...</p>
+        <p className="text-sm font-medium">Carregando Configurações da Empresa...</p>
       </div>
     );
   }
 
   return (
-    <div className={mandatory ? 'min-h-screen bg-slate-50 dark:bg-slate-950 py-6 px-4 sm:px-8' : 'max-w-5xl mx-auto pb-10'}>
+    <div className={mandatory ? 'min-h-screen bg-slate-50 dark:bg-slate-950 py-6 px-4 sm:px-8' : 'max-w-5xl mx-auto p-4 lg:p-6 pb-10'}>
       <div className="max-w-5xl mx-auto space-y-6">
         {mandatory && (
           <div className="flex items-center justify-between">
@@ -730,12 +887,12 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3">
               <div className="w-11 h-11 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-sm">
-                <Sparkles className="w-5 h-5" />
+                <Settings className="w-5 h-5" />
               </div>
               <div>
                 <div className="flex items-center gap-2">
                   <h1 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
-                    Onboarding Inteligente por Profissão
+                    Configurações da Empresa
                   </h1>
                   {mandatory && (
                     <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
@@ -744,7 +901,7 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
                   )}
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Configure seu nicho, unidades, serviços e equipe uma única vez — a Agenda e a IA já nascem integradas.
+                  Configure perfil, unidades com CEP e feriados, serviços, profissionais e contas de acesso integrados à Agenda e à IA.
                 </p>
               </div>
             </div>
@@ -1350,33 +1507,44 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
             </div>
           )}
 
-          {/* STEP 2: UNIDADES & HORÁRIOS */}
+          {/* STEP 2: UNIDADES & HORÁRIOS (COM CEP E FERIADOS) */}
           {step === 2 && (
             <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="sticky top-0 z-20 -mx-5 sm:-mx-6 px-5 sm:px-6 py-3 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                    2. Unidades e Horários de Funcionamento
+                    2. Unidades, Endereço (CEP), Horários e Feriados
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Cadastre cada unidade/loja/clínica com seus próprios dias e horários de atendimento.
+                    Consulte o endereço pelo CEP, configure horários por dia da semana e defina feriados por unidade.
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
+                    if (!canTriggerAdd()) return;
+                    const newKey = uid('unit');
                     setUnits((prev) => [
                       ...prev,
                       {
-                        tempKey: uid('unit'),
+                        tempKey: newKey,
                         name: `Unidade ${prev.length + 1}`,
                         address: '',
+                        cep: '',
+                        street: '',
+                        number: '',
+                        complement: '',
+                        neighborhood: '',
+                        city: '',
+                        state: '',
                         phone: whatsappNumber || '',
                         businessHours: cloneHours(selectedNicheMeta?.defaultBusinessHours),
+                        holidays: [],
                       },
-                    ])
-                  }
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700"
+                    ]);
+                    focusAndHighlightItem(`unit-card-${newKey}`, newKey);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 shadow-xs"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Adicionar Unidade
@@ -1384,126 +1552,392 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
               </div>
 
               <div className="space-y-4">
-                {units.map((unit, idx) => (
-                  <div
-                    key={unit.tempKey}
-                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 p-4 space-y-4"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider">
-                        Unidade #{idx + 1}
-                      </span>
-                      {units.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setUnits((prev) => prev.filter((u) => u.tempKey !== unit.tempKey))
-                          }
-                          className="inline-flex items-center gap-1 text-xs text-rose-500 hover:text-rose-600 font-medium"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          Remover
-                        </button>
-                      )}
-                    </div>
+                {units.map((unit, idx) => {
+                  const cepLoading = Boolean(cepLoadingByKey[unit.tempKey]);
+                  const cepFb = cepFeedbackByKey[unit.tempKey];
+                  const holForm = holidayFormByKey[unit.tempKey] || {
+                    date: '',
+                    name: '',
+                    isOpen: false,
+                    open: '09:00',
+                    close: '13:00',
+                  };
+                  const isHighlighted = highlightedItemKey === unit.tempKey;
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                      <div>
-                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                          Nome da Unidade *
-                        </label>
-                        <input
-                          type="text"
-                          value={unit.name}
-                          onChange={(e) =>
-                            setUnits((prev) =>
-                              prev.map((u) =>
-                                u.tempKey === unit.tempKey ? { ...u, name: e.target.value } : u
-                              )
-                            )
-                          }
-                          placeholder="Ex.: Unidade Centro"
-                          className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
-                        />
-                      </div>
-                      <div>
-                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                          Endereço
-                        </label>
-                        <input
-                          type="text"
-                          value={unit.address}
-                          onChange={(e) =>
-                            setUnits((prev) =>
-                              prev.map((u) =>
-                                u.tempKey === unit.tempKey ? { ...u, address: e.target.value } : u
-                              )
-                            )
-                          }
-                          placeholder="Av. Paulista, 1000 — SP"
-                          className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
-                        />
-                      </div>
-                      <div>
-                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                          Telefone / WhatsApp
-                        </label>
-                        <input
-                          type="text"
-                          value={unit.phone}
-                          onChange={(e) =>
-                            setUnits((prev) =>
-                              prev.map((u) =>
-                                u.tempKey === unit.tempKey ? { ...u, phone: e.target.value } : u
-                              )
-                            )
-                          }
-                          placeholder="+55 (11) 99999-0000"
-                          className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
-                        />
-                      </div>
-                    </div>
+                  const patchUnit = (patch: Partial<UnitDraft>) =>
+                    setUnits((prev) =>
+                      prev.map((u) => (u.tempKey === unit.tempKey ? { ...u, ...patch } : u))
+                    );
 
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                          <Clock className="w-3.5 h-3.5 text-indigo-500" />
-                          Horário de Funcionamento desta Unidade
+                  return (
+                    <div
+                      id={`unit-card-${unit.tempKey}`}
+                      key={unit.tempKey}
+                      className={`rounded-xl border p-4 space-y-4 transition-all ${
+                        isHighlighted
+                          ? 'border-indigo-500 ring-2 ring-indigo-500/40 bg-indigo-50/40 dark:bg-indigo-950/30'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider">
+                          Unidade #{idx + 1}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setUnits((prev) =>
-                              prev.map((u) =>
-                                u.tempKey === unit.tempKey
-                                  ? {
-                                      ...u,
-                                      businessHours: cloneHours(
-                                        selectedNicheMeta?.defaultBusinessHours
-                                      ),
-                                    }
-                                  : u
-                              )
-                            )
-                          }
-                          className="text-[11px] font-semibold text-indigo-600 hover:underline"
-                        >
-                          Aplicar padrão do nicho
-                        </button>
+                        {units.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setUnits((prev) => prev.filter((u) => u.tempKey !== unit.tempKey))
+                            }
+                            className="inline-flex items-center gap-1 text-xs text-rose-500 hover:text-rose-600 font-medium"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Remover
+                          </button>
+                        )}
                       </div>
-                      <HoursGridEditor
-                        hours={unit.businessHours}
-                        onChange={(nextHours) =>
-                          setUnits((prev) =>
-                            prev.map((u) =>
-                              u.tempKey === unit.tempKey ? { ...u, businessHours: nextHours } : u
-                            )
-                          )
-                        }
-                      />
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                        <div>
+                          <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                            Nome da Unidade *
+                          </label>
+                          <input
+                            type="text"
+                            value={unit.name}
+                            onChange={(e) => patchUnit({ name: e.target.value })}
+                            placeholder="Ex.: Unidade Centro"
+                            className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                            Telefone / WhatsApp
+                          </label>
+                          <input
+                            type="text"
+                            value={unit.phone}
+                            onChange={(e) => patchUnit({ phone: e.target.value })}
+                            placeholder="+55 (11) 99999-0000"
+                            className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                            CEP (preenchimento automático)
+                          </label>
+                          <div className="flex gap-1.5">
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={9}
+                              value={unit.cep}
+                              onChange={(e) => {
+                                const digits = e.target.value.replace(/\D/g, '').slice(0, 8);
+                                const formatted =
+                                  digits.length > 5
+                                    ? `${digits.slice(0, 5)}-${digits.slice(5)}`
+                                    : digits;
+                                patchUnit({ cep: formatted });
+                                if (digits.length === 8) {
+                                  handleLookupUnitCep(unit.tempKey, digits);
+                                }
+                              }}
+                              placeholder="01310-100"
+                              className="flex-1 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
+                            />
+                            <button
+                              type="button"
+                              disabled={cepLoading}
+                              onClick={() => handleLookupUnitCep(unit.tempKey, unit.cep)}
+                              className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-slate-800 dark:bg-indigo-600 hover:bg-slate-900 dark:hover:bg-indigo-700 disabled:opacity-50 text-white font-semibold shrink-0"
+                            >
+                              {cepLoading ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Search className="w-3.5 h-3.5" />
+                              )}
+                              Buscar
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {cepFb && (
+                        <div
+                          className={`px-3 py-2 rounded-lg text-[11px] font-medium flex items-center gap-1.5 ${
+                            cepFb.type === 'ok'
+                              ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/60'
+                              : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900/60'
+                          }`}
+                        >
+                          <MapPin className="w-3.5 h-3.5 shrink-0" />
+                          <span>{cepFb.text}</span>
+                        </div>
+                      )}
+
+                      {/* Structured Address Fields (editable manually at any time) */}
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 text-xs">
+                        <div className="sm:col-span-5">
+                          <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                            Rua / Logradouro
+                          </label>
+                          <input
+                            type="text"
+                            value={unit.street}
+                            onChange={(e) => patchUnit({ street: e.target.value })}
+                            placeholder="Av. Paulista"
+                            className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                            Número
+                          </label>
+                          <input
+                            type="text"
+                            value={unit.number}
+                            onChange={(e) => patchUnit({ number: e.target.value })}
+                            placeholder="1000"
+                            className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          />
+                        </div>
+                        <div className="sm:col-span-5">
+                          <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                            Complemento
+                          </label>
+                          <input
+                            type="text"
+                            value={unit.complement}
+                            onChange={(e) => patchUnit({ complement: e.target.value })}
+                            placeholder="Sala 12, Galpão B..."
+                            className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          />
+                        </div>
+                        <div className="sm:col-span-5">
+                          <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                            Bairro
+                          </label>
+                          <input
+                            type="text"
+                            value={unit.neighborhood}
+                            onChange={(e) => patchUnit({ neighborhood: e.target.value })}
+                            placeholder="Bela Vista"
+                            className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          />
+                        </div>
+                        <div className="sm:col-span-5">
+                          <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                            Cidade
+                          </label>
+                          <input
+                            type="text"
+                            value={unit.city}
+                            onChange={(e) => patchUnit({ city: e.target.value })}
+                            placeholder="São Paulo"
+                            className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                            UF
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={2}
+                            value={unit.state}
+                            onChange={(e) =>
+                              patchUnit({ state: e.target.value.toUpperCase().slice(0, 2) })
+                            }
+                            placeholder="SP"
+                            className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 uppercase"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                            <Clock className="w-3.5 h-3.5 text-indigo-500" />
+                            Horário de Funcionamento desta Unidade
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              patchUnit({
+                                businessHours: cloneHours(selectedNicheMeta?.defaultBusinessHours),
+                              })
+                            }
+                            className="text-[11px] font-semibold text-indigo-600 hover:underline"
+                          >
+                            Aplicar padrão do nicho
+                          </button>
+                        </div>
+                        <HoursGridEditor
+                          hours={unit.businessHours}
+                          onChange={(nextHours) => patchUnit({ businessHours: nextHours })}
+                        />
+                      </div>
+
+                      {/* Feriados por Unidade (Aberta com horário especial ou Fechada) */}
+                      <div className="pt-3 border-t border-slate-200/70 dark:border-slate-800 space-y-2.5 text-xs">
+                        <div className="flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-300">
+                          <CalendarOff className="w-3.5 h-3.5 text-amber-500" />
+                          <span>Feriados e Horários Especiais desta Unidade (IA e Agenda respeitam automaticamente)</span>
+                        </div>
+
+                        {unit.holidays.length > 0 && (
+                          <div className="space-y-1.5">
+                            {unit.holidays.map((hol, hIdx) => (
+                              <div
+                                key={hol.id || `${hol.date}-${hIdx}`}
+                                className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                              >
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-mono font-semibold text-slate-800 dark:text-slate-100">
+                                    {hol.date.split('-').reverse().join('/')}
+                                  </span>
+                                  <span className="font-semibold text-slate-700 dark:text-slate-200">
+                                    {hol.name}
+                                  </span>
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                      hol.isOpen
+                                        ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+                                        : 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300'
+                                    }`}
+                                  >
+                                    {hol.isOpen
+                                      ? `Aberta (${hol.open || '09:00'} – ${hol.close || '13:00'})`
+                                      : 'Fechada (sem horários)'}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    patchUnit({
+                                      holidays: unit.holidays.filter((_, idxRm) => idxRm !== hIdx),
+                                    })
+                                  }
+                                  className="text-slate-400 hover:text-rose-500"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-dashed border-slate-300 dark:border-slate-700">
+                          <input
+                            type="date"
+                            value={holForm.date}
+                            onChange={(e) =>
+                              setHolidayFormByKey((prev) => ({
+                                ...prev,
+                                [unit.tempKey]: { ...holForm, date: e.target.value },
+                              }))
+                            }
+                            className="sm:col-span-3 px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                          />
+                          <input
+                            type="text"
+                            value={holForm.name}
+                            onChange={(e) =>
+                              setHolidayFormByKey((prev) => ({
+                                ...prev,
+                                [unit.tempKey]: { ...holForm, name: e.target.value },
+                              }))
+                            }
+                            placeholder="Nome do feriado (ex.: Natal)"
+                            className="sm:col-span-3 px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                          />
+                          <select
+                            value={holForm.isOpen ? 'open' : 'closed'}
+                            onChange={(e) =>
+                              setHolidayFormByKey((prev) => ({
+                                ...prev,
+                                [unit.tempKey]: { ...holForm, isOpen: e.target.value === 'open' },
+                              }))
+                            }
+                            className="sm:col-span-2 px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                          >
+                            <option value="closed">Fechada</option>
+                            <option value="open">Horário especial</option>
+                          </select>
+                          {holForm.isOpen ? (
+                            <div className="sm:col-span-2 flex items-center gap-1">
+                              <input
+                                type="time"
+                                value={holForm.open}
+                                onChange={(e) =>
+                                  setHolidayFormByKey((prev) => ({
+                                    ...prev,
+                                    [unit.tempKey]: { ...holForm, open: e.target.value },
+                                  }))
+                                }
+                                className="w-1/2 px-1 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px]"
+                              />
+                              <input
+                                type="time"
+                                value={holForm.close}
+                                onChange={(e) =>
+                                  setHolidayFormByKey((prev) => ({
+                                    ...prev,
+                                    [unit.tempKey]: { ...holForm, close: e.target.value },
+                                  }))
+                                }
+                                className="w-1/2 px-1 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px]"
+                              />
+                            </div>
+                          ) : (
+                            <span className="sm:col-span-2 text-[11px] text-slate-400">
+                              Dia bloqueado
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!holForm.date || holForm.name.trim().length < 2) {
+                                setError('Informe a data e o nome do feriado antes de adicionar.');
+                                return;
+                              }
+                              setError(null);
+                              const nextHol: UnitHoliday = {
+                                id: uid('hol'),
+                                date: holForm.date,
+                                name: holForm.name.trim(),
+                                isOpen: holForm.isOpen,
+                                ...(holForm.isOpen
+                                  ? { open: holForm.open || '09:00', close: holForm.close || '13:00' }
+                                  : {}),
+                              };
+                              patchUnit({
+                                holidays: [
+                                  ...unit.holidays.filter((h) => h.date !== holForm.date),
+                                  nextHol,
+                                ].sort((a, b) => a.date.localeCompare(b.date)),
+                              });
+                              setHolidayFormByKey((prev) => ({
+                                ...prev,
+                                [unit.tempKey]: {
+                                  date: '',
+                                  name: '',
+                                  isOpen: false,
+                                  open: '09:00',
+                                  close: '13:00',
+                                },
+                              }));
+                            }}
+                            className="sm:col-span-2 px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold"
+                          >
+                            + Feriado
+                          </button>
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1511,13 +1945,13 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
           {/* STEP 3: SERVIÇOS */}
           {step === 3 && (
             <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="sticky top-0 z-20 -mx-5 sm:-mx-6 px-5 sm:px-6 py-3 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-base font-bold text-slate-900 dark:text-white">
                     3. Catálogo de Serviços ({selectedNicheMeta?.shortLabel})
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Estes serviços alimentam tanto a Agenda quanto as respostas e agendamentos automáticos da IA.
+                    A IA oferece somente os serviços cadastrados abaixo. Para orçamento presencial, o valor será sempre exibido como "Sob consulta".
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1531,6 +1965,7 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
                           .map((tpl) => ({ tempKey: uid('svc'), ...tpl }));
                         if (extras.length > 0) {
                           setServices((prev) => [...prev, ...extras]);
+                          focusAndHighlightItem(`svc-card-${extras[0].tempKey}`, extras[0].tempKey);
                         }
                       }}
                       className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-50 dark:hover:bg-indigo-950/30"
@@ -1541,11 +1976,13 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
                   ) : null}
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      if (!canTriggerAdd()) return;
+                      const newKey = uid('svc');
                       setServices((prev) => [
                         ...prev,
                         {
-                          tempKey: uid('svc'),
+                          tempKey: newKey,
                           name: '',
                           category: selectedNicheMeta?.shortLabel || 'Geral',
                           description: '',
@@ -1555,9 +1992,10 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
                           requiresInPersonQuote: false,
                           color: PROF_COLORS[prev.length % PROF_COLORS.length],
                         },
-                      ])
-                    }
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700"
+                      ]);
+                      focusAndHighlightItem(`svc-card-${newKey}`, newKey);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 shadow-xs"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     Novo Serviço
@@ -1568,8 +2006,13 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
               <div className="space-y-3">
                 {services.map((svc, idx) => (
                   <div
+                    id={`svc-card-${svc.tempKey}`}
                     key={svc.tempKey}
-                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 p-4 space-y-3 text-xs"
+                    className={`rounded-xl border p-4 space-y-3 text-xs transition-all ${
+                      highlightedItemKey === svc.tempKey
+                        ? 'border-indigo-500 ring-2 ring-indigo-500/40 bg-indigo-50/40 dark:bg-indigo-950/30'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30'
+                    }`}
                   >
                     <div className="flex items-center justify-between">
                       <span className="font-bold text-slate-600 dark:text-slate-300">
@@ -1651,24 +2094,29 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
                           Valor (R$)
                         </label>
                         <div className="space-y-1.5">
-                          <input
-                            type="number"
-                            min={0}
-                            step="0.01"
-                            disabled={svc.requiresInPersonQuote}
-                            value={svc.requiresInPersonQuote ? 0 : svc.price}
-                            onChange={(e) =>
-                              setServices((prev) =>
-                                prev.map((s) =>
-                                  s.tempKey === svc.tempKey
-                                    ? { ...s, price: Number(e.target.value) || 0 }
-                                    : s
+                          {svc.requiresInPersonQuote ? (
+                            <div className="w-full px-3 py-2 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 font-semibold">
+                              Sob consulta (orçamento presencial)
+                            </div>
+                          ) : (
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              value={svc.price}
+                              onChange={(e) =>
+                                setServices((prev) =>
+                                  prev.map((s) =>
+                                    s.tempKey === svc.tempKey
+                                      ? { ...s, price: Number(e.target.value) || 0 }
+                                      : s
+                                  )
                                 )
-                              )
-                            }
-                            className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 disabled:opacity-50"
-                          />
-                          <label className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400">
+                              }
+                              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                            />
+                          )}
+                          <label className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400 cursor-pointer">
                             <input
                               type="checkbox"
                               checked={svc.requiresInPersonQuote}
@@ -1682,7 +2130,7 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
                                 )
                               }
                             />
-                            Orçamento presencial
+                            Orçamento presencial (sob consulta)
                           </label>
                         </div>
                       </div>
@@ -1712,25 +2160,27 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
             </div>
           )}
 
-          {/* STEP 4: PROFISSIONAIS × SERVIÇOS × UNIDADES × HORÁRIOS */}
+          {/* STEP 4: PROFISSIONAIS × SERVIÇOS × UNIDADES × HORÁRIOS + CONTAS DE ACESSO */}
           {step === 4 && (
             <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="sticky top-0 z-20 -mx-5 sm:-mx-6 px-5 sm:px-6 py-3 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                    4. Profissionais, Serviços e Horários por Unidade
+                    4. Profissionais, Serviços, Horários e Contas de Acesso
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Vincule quais serviços cada especialista executa e em quais unidades/horários atua (suporta múltiplas unidades).
+                    Defina a especialidade principal, selecione todos ou apenas os serviços que cada profissional executa e gerencie as contas individuais abaixo.
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
+                    if (!canTriggerAdd()) return;
+                    const newKey = uid('prof');
                     setProfessionals((prev) => [
                       ...prev,
                       {
-                        tempKey: uid('prof'),
+                        tempKey: newKey,
                         name: '',
                         specialty:
                           selectedNicheMeta?.defaultSpecialties?.[
@@ -1749,9 +2199,10 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
                             ]
                           : [],
                       },
-                    ])
-                  }
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700"
+                    ]);
+                    focusAndHighlightItem(`prof-card-${newKey}`, newKey);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 shadow-xs"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Adicionar Profissional
@@ -1761,8 +2212,13 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
               <div className="space-y-5">
                 {professionals.map((prof, idx) => (
                   <div
+                    id={`prof-card-${prof.tempKey}`}
                     key={prof.tempKey}
-                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 p-4 space-y-4 text-xs"
+                    className={`rounded-xl border p-4 space-y-4 text-xs transition-all ${
+                      highlightedItemKey === prof.tempKey
+                        ? 'border-indigo-500 ring-2 ring-indigo-500/40 bg-indigo-50/40 dark:bg-indigo-950/30'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30'
+                    }`}
                   >
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
@@ -1811,7 +2267,7 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
                       </div>
                       <div>
                         <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                          Especialidade *
+                          Especialidade principal *
                         </label>
                         <input
                           type="text"
@@ -1857,7 +2313,7 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
                     <div className="space-y-2 pt-2 border-t border-slate-200/70 dark:border-slate-800">
                       <div className="flex items-center justify-between">
                         <span className="font-semibold text-slate-700 dark:text-slate-300">
-                          Serviços que este profissional executa *
+                          Serviços que executa *
                         </span>
                         <button
                           type="button"
@@ -2027,6 +2483,8 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
                   </div>
                 ))}
               </div>
+
+              {!mandatory && <TeamAccountsPanel professionals={professionals} />}
             </div>
           )}
 
@@ -2106,11 +2564,7 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
                         {s.name} ({s.durationMinutes}m)
                       </span>
                       <span className="text-[11px] text-slate-500 shrink-0">
-                        {s.requiresInPersonQuote
-                          ? 'Orçamento'
-                          : s.price > 0
-                            ? formatBRL(s.price)
-                            : 'Sob consulta'}
+                        {formatServicePrice(s.price, s.requiresInPersonQuote)}
                       </span>
                     </div>
                   ))}
@@ -2196,7 +2650,9 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
                 ) : (
                   <>
                     <CheckCircle2 className="w-4 h-4" />
-                    Concluir Onboarding e Ativar Agenda + IA
+                    {mandatory
+                      ? 'Concluir Configuração Inicial e Ativar Agenda + IA'
+                      : 'Salvar Configurações da Empresa'}
                   </>
                 )}
               </button>

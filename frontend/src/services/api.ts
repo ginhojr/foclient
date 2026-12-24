@@ -92,6 +92,8 @@ export async function apiRequest<T = any>(
   if (!res.ok) {
     let errMsg = `Erro HTTP ${res.status}`;
     let alternatives: any[] | undefined;
+    let errCode: string | undefined;
+    let errEmail: string | undefined;
     try {
       const body = await res.json();
       if (body?.error && body?.message && body.error === 'Internal Server Error') {
@@ -102,12 +104,21 @@ export async function apiRequest<T = any>(
         errMsg = body.message;
       }
       if (Array.isArray(body?.alternatives)) alternatives = body.alternatives;
+      if (typeof body?.code === 'string') errCode = body.code;
+      if (typeof body?.email === 'string') errEmail = body.email;
     } catch {
       // ignore
     }
-    const err = new Error(errMsg) as Error & { status?: number; alternatives?: any[] };
+    const err = new Error(errMsg) as Error & {
+      status?: number;
+      alternatives?: any[];
+      code?: string;
+      email?: string;
+    };
     err.status = res.status;
     if (alternatives) err.alternatives = alternatives;
+    if (errCode) err.code = errCode;
+    if (errEmail) err.email = errEmail;
     throw err;
   }
 
@@ -131,13 +142,36 @@ export const api = {
     businessNiche: 'ODONTOLOGIA' | 'ESTETICA' | 'OTICA' | 'MECANICA';
     segment?: string;
     name: string;
+    whatsappNumber?: string;
     email: string;
     password: string;
+    selectedPlan?: 'STARTER' | 'GROWTH' | 'SCALE';
+    cardToken?: string;
+    cardBrand?: string;
+    cardLast4?: string;
+    billingConsent?: boolean;
   }) =>
     apiRequest('/auth/register', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  verifyEmail: (email: string, code: string) =>
+    apiRequest('/auth/verify-email', {
+      method: 'POST',
+      body: JSON.stringify({ email, code }),
+    }),
+  resendVerification: (email: string) =>
+    apiRequest('/auth/resend-verification', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+  acceptInvite: (token: string, password: string) =>
+    apiRequest('/auth/accept-invite', {
+      method: 'POST',
+      body: JSON.stringify({ token, password }),
+    }),
+  lookupCep: (cep: string) => apiRequest(`/utils/cep/${encodeURIComponent(cep)}`),
+  getPublicPlans: () => apiRequest('/public/plans'),
   // Onboarding Inteligente por Profissão
   getOnboardingCatalog: () => apiRequest('/onboarding/catalog'),
   getOnboardingState: () => apiRequest('/onboarding/state'),
@@ -188,6 +222,11 @@ export const api = {
     apiRequest(`/conversations/${conversationId}/handoff`, {
       method: 'POST',
       body: JSON.stringify({ aiActive }),
+    }),
+  transferConversation: (conversationId: string, targetUserId?: string | null, reason?: string) =>
+    apiRequest(`/conversations/${conversationId}/transfer`, {
+      method: 'POST',
+      body: JSON.stringify({ targetUserId: targetUserId ?? null, reason }),
     }),
 
   // WhatsApp Real Engine (Baileys Multi-Device / Meta Cloud API Strategy)
@@ -330,6 +369,106 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ tier }),
     }),
+  savePaymentMethod: (payload: {
+    cardToken: string;
+    cardBrand: string;
+    cardLast4: string;
+    billingConsent: boolean;
+  }) =>
+    apiRequest('/billing/subscription/payment-method', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  cancelTrial: (reason?: string) =>
+    apiRequest('/billing/subscription/cancel-trial', {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+
+  // Equipe, Contas, Disponibilidade na Fila & Remanejamento
+  getTeamMembers: () => apiRequest('/team/members'),
+  createTeamMember: (payload: {
+    name: string;
+    email: string;
+    role: 'TENANT_ADMIN' | 'MANAGER' | 'AGENT';
+    professionalId?: string | null;
+    isAvailableForQueue?: boolean;
+    permissions?: Record<string, boolean>;
+    sendInvite?: boolean;
+    initialPassword?: string;
+  }) =>
+    apiRequest('/team/members', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateTeamMember: (id: string, payload: Record<string, unknown>) =>
+    apiRequest(`/team/members/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  inviteTeamMember: (id: string) =>
+    apiRequest(`/team/members/${id}/invite`, { method: 'POST' }),
+  updateMyAvailability: (payload: {
+    isAvailableForQueue: boolean;
+    isOnVacation?: boolean;
+    vacationNote?: string;
+  }) =>
+    apiRequest('/team/me/availability', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  reassignMemberWorkload: (
+    id: string,
+    payload: { targetUserId?: string | null; conversationIds?: string[]; reason?: string }
+  ) =>
+    apiRequest(`/team/members/${id}/reassign`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Protocolos & Financeiro de Serviços
+  getProtocols: (params?: {
+    contactId?: string;
+    professionalId?: string;
+    quoteStatus?: string;
+    saleStatus?: string;
+    startDate?: string;
+    endDate?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.contactId) qs.set('contactId', params.contactId);
+    if (params?.professionalId) qs.set('professionalId', params.professionalId);
+    if (params?.quoteStatus) qs.set('quoteStatus', params.quoteStatus);
+    if (params?.saleStatus) qs.set('saleStatus', params.saleStatus);
+    if (params?.startDate) qs.set('startDate', params.startDate);
+    if (params?.endDate) qs.set('endDate', params.endDate);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiRequest(`/protocols${suffix}`);
+  },
+  getProtocolsFinancialSummary: (params?: {
+    startDate?: string;
+    endDate?: string;
+    professionalId?: string;
+    quoteStatus?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.startDate) qs.set('startDate', params.startDate);
+    if (params?.endDate) qs.set('endDate', params.endDate);
+    if (params?.professionalId) qs.set('professionalId', params.professionalId);
+    if (params?.quoteStatus) qs.set('quoteStatus', params.quoteStatus);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiRequest(`/protocols/financial-summary${suffix}`);
+  },
+  createProtocol: (payload: Record<string, unknown>) =>
+    apiRequest('/protocols', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateProtocol: (id: string, payload: Record<string, unknown>) =>
+    apiRequest(`/protocols/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
   generatePix: (conversationId: string, description: string, amount: number) =>
     apiRequest('/pix/generate', {
       method: 'POST',
@@ -413,8 +552,10 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
-  createScheduleUnit: (payload: { name: string; address?: string; phone?: string }) =>
+  createScheduleUnit: (payload: Record<string, unknown>) =>
     apiRequest('/schedule/units', { method: 'POST', body: JSON.stringify(payload) }),
+  updateScheduleUnit: (id: string, payload: Record<string, unknown>) =>
+    apiRequest(`/schedule/units/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteScheduleUnit: (id: string) =>
     apiRequest(`/schedule/units/${id}`, { method: 'DELETE' }),
   createScheduleProfessional: (payload: {
@@ -433,6 +574,7 @@ export const api = {
     durationMinutes: number;
     bufferMinutes?: number;
     price?: number;
+    requiresInPersonQuote?: boolean;
     color?: string;
   }) =>
     apiRequest('/schedule/services', { method: 'POST', body: JSON.stringify(payload) }),

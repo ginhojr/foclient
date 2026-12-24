@@ -46,7 +46,7 @@ import {
   ScheduleServiceItem,
   ScheduleUnit,
 } from '../../types/foclient';
-import { formatBRL } from '../../utils/foclientLogic';
+import { formatBRL, formatServicePrice } from '../../utils/foclientLogic';
 
 type CalendarView = 'day' | 'week' | 'month' | 'list';
 type MainTab = 'calendar' | 'waitlist' | 'ai-actions' | 'settings' | 'audit';
@@ -243,6 +243,7 @@ export function ScheduleScreen() {
   const [newSvcDuration, setNewSvcDuration] = useState('45');
   const [newSvcBuffer, setNewSvcBuffer] = useState('10');
   const [newSvcPrice, setNewSvcPrice] = useState('0');
+  const [newSvcInPersonQuote, setNewSvcInPersonQuote] = useState(false);
   const [newProfName, setNewProfName] = useState('');
   const [newProfSpec, setNewProfSpec] = useState('');
   const [newProfUnitId, setNewProfUnitId] = useState('');
@@ -260,6 +261,21 @@ export function ScheduleScreen() {
     createdBlockId?: string;
   } | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
+  const [quickBusy, setQuickBusy] = useState<'svc' | 'prof' | 'unit' | 'block' | null>(null);
+  const [highlightedScheduleId, setHighlightedScheduleId] = useState<string | null>(null);
+
+  const highlightScheduleItem = useCallback((id: string | undefined | null) => {
+    if (!id) return;
+    setHighlightedScheduleId(id);
+    window.setTimeout(() => {
+      document
+        .querySelector(`[data-schedule-item-id="${id}"]`)
+        ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 120);
+    window.setTimeout(() => {
+      setHighlightedScheduleId((curr) => (curr === id ? null : curr));
+    }, 2600);
+  }, []);
 
   const notify = useCallback((type: 'ok' | 'err', text: string) => {
     setFeedback({ type, text });
@@ -1937,24 +1953,34 @@ export function ScheduleScreen() {
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                 Serviços & Durações
               </h3>
-              <div className="space-y-1.5">
+              <div className="space-y-1.5 max-h-72 overflow-y-auto pr-0.5">
                 {services.map((s) => (
                   <div
                     key={s.id}
-                    className="flex items-center justify-between px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 text-xs"
+                    data-schedule-item-id={s.id}
+                    className={`flex items-center justify-between px-3 py-2 rounded-lg text-xs transition-all ${
+                      highlightedScheduleId === s.id
+                        ? 'bg-indigo-50 dark:bg-indigo-950/40 ring-2 ring-indigo-500'
+                        : 'bg-slate-50 dark:bg-slate-800/60'
+                    }`}
                   >
                     <div>
                       <p className="font-semibold">{s.name}</p>
                       <p className="text-[11px] text-slate-500">
                         {s.durationMinutes} min (+{s.bufferMinutes} min intervalo) ·{' '}
-                        {formatBRL(s.price)}
+                        {formatServicePrice(s.price, s.requiresInPersonQuote)}
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={async () => {
-                        await api.deleteScheduleService(s.id);
-                        loadBootstrap();
+                        try {
+                          await api.deleteScheduleService(s.id);
+                          notify('ok', `Serviço "${s.name}" removido.`);
+                          loadBootstrap();
+                        } catch (err: any) {
+                          notify('err', err?.message || 'Erro ao remover serviço.');
+                        }
                       }}
                       className="text-slate-400 hover:text-rose-500"
                     >
@@ -1966,48 +1992,71 @@ export function ScheduleScreen() {
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  if (!newSvcName.trim()) return;
-                  await api.createScheduleService({
-                    name: newSvcName.trim(),
-                    durationMinutes: Number(newSvcDuration) || 45,
-                    bufferMinutes: Number(newSvcBuffer) || 10,
-                    price: Number(newSvcPrice) || 0,
-                  });
-                  setNewSvcName('');
-                  loadBootstrap();
+                  if (!newSvcName.trim() || quickBusy) return;
+                  setQuickBusy('svc');
+                  try {
+                    const res = await api.createScheduleService({
+                      name: newSvcName.trim(),
+                      durationMinutes: Number(newSvcDuration) || 45,
+                      bufferMinutes: Number(newSvcBuffer) || 10,
+                      price: newSvcInPersonQuote ? 0 : Number(newSvcPrice) || 0,
+                      requiresInPersonQuote: newSvcInPersonQuote,
+                    });
+                    setNewSvcName('');
+                    setNewSvcInPersonQuote(false);
+                    notify('ok', 'Serviço adicionado com sucesso!');
+                    await loadBootstrap();
+                    highlightScheduleItem(res?.service?.id);
+                  } catch (err: any) {
+                    notify('err', err?.message || 'Erro ao adicionar serviço.');
+                  } finally {
+                    setQuickBusy(null);
+                  }
                 }}
-                className="grid grid-cols-12 gap-2 pt-1"
+                className="space-y-2 pt-1 sticky bottom-0 bg-white dark:bg-slate-900"
               >
-                <input
-                  type="text"
-                  required
-                  value={newSvcName}
-                  onChange={(e) => setNewSvcName(e.target.value)}
-                  placeholder="Novo serviço"
-                  className="col-span-5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
-                />
-                <input
-                  type="number"
-                  value={newSvcDuration}
-                  onChange={(e) => setNewSvcDuration(e.target.value)}
-                  placeholder="Min"
-                  title="Duração em minutos"
-                  className="col-span-2 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
-                />
-                <input
-                  type="number"
-                  value={newSvcPrice}
-                  onChange={(e) => setNewSvcPrice(e.target.value)}
-                  placeholder="R$"
-                  title="Preço"
-                  className="col-span-3 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
-                />
-                <button
-                  type="submit"
-                  className="col-span-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700"
-                >
-                  +
-                </button>
+                <div className="grid grid-cols-12 gap-2">
+                  <input
+                    type="text"
+                    required
+                    value={newSvcName}
+                    onChange={(e) => setNewSvcName(e.target.value)}
+                    placeholder="Novo serviço"
+                    className="col-span-5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                  />
+                  <input
+                    type="number"
+                    value={newSvcDuration}
+                    onChange={(e) => setNewSvcDuration(e.target.value)}
+                    placeholder="Min"
+                    title="Duração em minutos"
+                    className="col-span-2 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                  />
+                  <input
+                    type="number"
+                    disabled={newSvcInPersonQuote}
+                    value={newSvcInPersonQuote ? '' : newSvcPrice}
+                    onChange={(e) => setNewSvcPrice(e.target.value)}
+                    placeholder={newSvcInPersonQuote ? 'Sob consulta' : 'R$'}
+                    title="Preço"
+                    className="col-span-3 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs disabled:opacity-50"
+                  />
+                  <button
+                    type="submit"
+                    disabled={quickBusy === 'svc'}
+                    className="col-span-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    {quickBusy === 'svc' ? '...' : '+'}
+                  </button>
+                </div>
+                <label className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newSvcInPersonQuote}
+                    onChange={(e) => setNewSvcInPersonQuote(e.target.checked)}
+                  />
+                  Orçamento presencial (exibir como "Sob consulta", nunca R$ 0)
+                </label>
               </form>
             </section>
 
@@ -2020,11 +2069,11 @@ export function ScheduleScreen() {
                   onClick={() => setActiveScreen('onboarding')}
                   className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1"
                 >
-                  <Sparkles className="w-3 h-3" />
-                  Editar no Onboarding
+                  <Settings className="w-3 h-3" />
+                  Editar em Configurações
                 </button>
               </div>
-              <div className="space-y-1.5">
+              <div className="space-y-1.5 max-h-72 overflow-y-auto pr-0.5">
                 {professionals.map((p) => {
                   const linkedServiceNames =
                     p.serviceIds && p.serviceIds.length > 0
@@ -2045,7 +2094,12 @@ export function ScheduleScreen() {
                   return (
                     <div
                       key={p.id}
-                      className="flex items-start justify-between gap-2 px-3 py-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 text-xs"
+                      data-schedule-item-id={p.id}
+                      className={`flex items-start justify-between gap-2 px-3 py-2.5 rounded-lg text-xs transition-all ${
+                        highlightedScheduleId === p.id
+                          ? 'bg-indigo-50 dark:bg-indigo-950/40 ring-2 ring-indigo-500'
+                          : 'bg-slate-50 dark:bg-slate-800/60'
+                      }`}
                     >
                       <div className="space-y-1 min-w-0">
                         <p className="font-semibold text-slate-900 dark:text-white">{p.name}</p>
@@ -2071,8 +2125,13 @@ export function ScheduleScreen() {
                       <button
                         type="button"
                         onClick={async () => {
-                          await api.deleteScheduleProfessional(p.id);
-                          loadBootstrap();
+                          try {
+                            await api.deleteScheduleProfessional(p.id);
+                            notify('ok', `Profissional "${p.name}" removido.`);
+                            loadBootstrap();
+                          } catch (err: any) {
+                            notify('err', err?.message || 'Erro ao remover profissional.');
+                          }
                         }}
                         className="text-slate-400 hover:text-rose-500 shrink-0"
                       >
@@ -2085,17 +2144,26 @@ export function ScheduleScreen() {
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  if (!newProfName.trim()) return;
-                  await api.createScheduleProfessional({
-                    name: newProfName.trim(),
-                    specialty: newProfSpec.trim() || 'Atendimento',
-                    unitId: newProfUnitId || null,
-                  });
-                  setNewProfName('');
-                  setNewProfSpec('');
-                  loadBootstrap();
+                  if (!newProfName.trim() || quickBusy) return;
+                  setQuickBusy('prof');
+                  try {
+                    const res = await api.createScheduleProfessional({
+                      name: newProfName.trim(),
+                      specialty: newProfSpec.trim() || 'Atendimento',
+                      unitId: newProfUnitId || null,
+                    });
+                    setNewProfName('');
+                    setNewProfSpec('');
+                    notify('ok', 'Profissional adicionado com sucesso!');
+                    await loadBootstrap();
+                    highlightScheduleItem(res?.professional?.id);
+                  } catch (err: any) {
+                    notify('err', err?.message || 'Erro ao adicionar profissional.');
+                  } finally {
+                    setQuickBusy(null);
+                  }
                 }}
-                className="grid grid-cols-12 gap-2"
+                className="grid grid-cols-12 gap-2 sticky bottom-0 bg-white dark:bg-slate-900 pt-1"
               >
                 <input
                   type="text"
@@ -2109,30 +2177,46 @@ export function ScheduleScreen() {
                   type="text"
                   value={newProfSpec}
                   onChange={(e) => setNewProfSpec(e.target.value)}
-                  placeholder="Especialidade"
+                  placeholder="Especialidade principal"
                   className="col-span-5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
                 />
                 <button
                   type="submit"
-                  className="col-span-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700"
+                  disabled={quickBusy === 'prof'}
+                  className="col-span-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-50"
                 >
-                  +
+                  {quickBusy === 'prof' ? '...' : '+'}
                 </button>
               </form>
             </section>
 
             {/* Units */}
             <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                Unidades de Atendimento
-              </h3>
-              <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Unidades de Atendimento
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setActiveScreen('onboarding')}
+                  className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1"
+                >
+                  <Settings className="w-3 h-3" />
+                  CEP & Feriados
+                </button>
+              </div>
+              <div className="space-y-1.5 max-h-72 overflow-y-auto pr-0.5">
                 {units.map((u) => {
                   const unitHoursSummary = summarizeHoursCompact(u.businessHours);
                   return (
                     <div
                       key={u.id}
-                      className="flex items-start justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 text-xs"
+                      data-schedule-item-id={u.id}
+                      className={`flex items-start justify-between gap-2 px-3 py-2 rounded-lg text-xs transition-all ${
+                        highlightedScheduleId === u.id
+                          ? 'bg-indigo-50 dark:bg-indigo-950/40 ring-2 ring-indigo-500'
+                          : 'bg-slate-50 dark:bg-slate-800/60'
+                      }`}
                     >
                       <div className="space-y-0.5 min-w-0">
                         <p className="font-semibold">{u.name}</p>
@@ -2146,8 +2230,13 @@ export function ScheduleScreen() {
                       <button
                         type="button"
                         onClick={async () => {
-                          await api.deleteScheduleUnit(u.id);
-                          loadBootstrap();
+                          try {
+                            await api.deleteScheduleUnit(u.id);
+                            notify('ok', `Unidade "${u.name}" removida.`);
+                            loadBootstrap();
+                          } catch (err: any) {
+                            notify('err', err?.message || 'Erro ao remover unidade.');
+                          }
                         }}
                         className="text-slate-400 hover:text-rose-500 shrink-0"
                       >
@@ -2160,16 +2249,25 @@ export function ScheduleScreen() {
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  if (!newUnitName.trim()) return;
-                  await api.createScheduleUnit({
-                    name: newUnitName.trim(),
-                    address: newUnitAddress.trim(),
-                  });
-                  setNewUnitName('');
-                  setNewUnitAddress('');
-                  loadBootstrap();
+                  if (!newUnitName.trim() || quickBusy) return;
+                  setQuickBusy('unit');
+                  try {
+                    const res = await api.createScheduleUnit({
+                      name: newUnitName.trim(),
+                      address: newUnitAddress.trim(),
+                    });
+                    setNewUnitName('');
+                    setNewUnitAddress('');
+                    notify('ok', 'Unidade adicionada com sucesso!');
+                    await loadBootstrap();
+                    highlightScheduleItem(res?.unit?.id);
+                  } catch (err: any) {
+                    notify('err', err?.message || 'Erro ao adicionar unidade.');
+                  } finally {
+                    setQuickBusy(null);
+                  }
                 }}
-                className="grid grid-cols-12 gap-2"
+                className="grid grid-cols-12 gap-2 sticky bottom-0 bg-white dark:bg-slate-900 pt-1"
               >
                 <input
                   type="text"
@@ -2188,9 +2286,10 @@ export function ScheduleScreen() {
                 />
                 <button
                   type="submit"
-                  className="col-span-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700"
+                  disabled={quickBusy === 'unit'}
+                  className="col-span-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-50"
                 >
-                  +
+                  {quickBusy === 'unit' ? '...' : '+'}
                 </button>
               </form>
             </section>
@@ -2200,14 +2299,19 @@ export function ScheduleScreen() {
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                 Feriados, Folgas & Bloqueios
               </h3>
-              <div className="space-y-1.5">
+              <div className="space-y-1.5 max-h-72 overflow-y-auto pr-0.5">
                 {blocks.length === 0 ? (
                   <p className="text-xs text-slate-400">Nenhum bloqueio cadastrado.</p>
                 ) : (
                   blocks.map((b) => (
                     <div
                       key={b.id}
-                      className="flex items-center justify-between px-3 py-2 rounded-lg bg-amber-50/70 dark:bg-amber-950/30 text-xs"
+                      data-schedule-item-id={b.id}
+                      className={`flex items-center justify-between px-3 py-2 rounded-lg text-xs transition-all ${
+                        highlightedScheduleId === b.id
+                          ? 'bg-amber-100 dark:bg-amber-900/50 ring-2 ring-amber-500'
+                          : 'bg-amber-50/70 dark:bg-amber-950/30'
+                      }`}
                     >
                       <div>
                         <p className="font-semibold">{b.title}</p>
@@ -2222,8 +2326,13 @@ export function ScheduleScreen() {
                       <button
                         type="button"
                         onClick={async () => {
-                          await api.deleteScheduleBlock(b.id);
-                          loadBootstrap();
+                          try {
+                            await api.deleteScheduleBlock(b.id);
+                            notify('ok', 'Bloqueio removido.');
+                            loadBootstrap();
+                          } catch (err: any) {
+                            notify('err', err?.message || 'Erro ao remover bloqueio.');
+                          }
                         }}
                         className="text-slate-400 hover:text-rose-500"
                       >
@@ -2236,29 +2345,37 @@ export function ScheduleScreen() {
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  if (!newBlockTitle.trim()) return;
-                  const startAt = buildIsoBrazil(newBlockDate, newBlockStart);
-                  const endAt = buildIsoBrazil(newBlockDate, newBlockEnd);
-                  const preview = await api.previewScheduleBlock({ startAt, endAt });
-                  if ((preview.affectedCount ?? 0) > 0) {
-                    setBlockPreview({
+                  if (!newBlockTitle.trim() || quickBusy) return;
+                  setQuickBusy('block');
+                  try {
+                    const startAt = buildIsoBrazil(newBlockDate, newBlockStart);
+                    const endAt = buildIsoBrazil(newBlockDate, newBlockEnd);
+                    const preview = await api.previewScheduleBlock({ startAt, endAt });
+                    if ((preview.affectedCount ?? 0) > 0) {
+                      setBlockPreview({
+                        title: newBlockTitle.trim(),
+                        startAt,
+                        endAt,
+                        affected: preview.affectedAppointments || [],
+                      });
+                      return;
+                    }
+                    const res = await api.createScheduleBlock({
                       title: newBlockTitle.trim(),
                       startAt,
                       endAt,
-                      affected: preview.affectedAppointments || [],
                     });
-                    return;
+                    setNewBlockTitle('');
+                    notify('ok', 'Bloqueio criado sem compromissos afetados.');
+                    await loadBootstrap();
+                    highlightScheduleItem(res?.block?.id);
+                  } catch (err: any) {
+                    notify('err', err?.message || 'Erro ao criar bloqueio.');
+                  } finally {
+                    setQuickBusy(null);
                   }
-                  await api.createScheduleBlock({
-                    title: newBlockTitle.trim(),
-                    startAt,
-                    endAt,
-                  });
-                  setNewBlockTitle('');
-                  notify('ok', 'Bloqueio criado sem compromissos afetados.');
-                  loadBootstrap();
                 }}
-                className="space-y-2"
+                className="space-y-2 sticky bottom-0 bg-white dark:bg-slate-900 pt-1"
               >
                 <div className="grid grid-cols-2 gap-2">
                   <input
@@ -2292,9 +2409,10 @@ export function ScheduleScreen() {
                   />
                   <button
                     type="submit"
-                    className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
+                    disabled={quickBusy === 'block'}
+                    className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold disabled:opacity-50"
                   >
-                    Bloquear
+                    {quickBusy === 'block' ? '...' : 'Bloquear'}
                   </button>
                 </div>
               </form>
@@ -2853,6 +2971,36 @@ export function ScheduleScreen() {
                   )}
               </div>
             </div>
+
+            {selectedAppt.protocolCode && (
+              <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/50 dark:bg-indigo-950/30 text-xs">
+                <div>
+                  <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300">
+                    {selectedAppt.protocolCode}
+                  </span>
+                  <span className="text-slate-600 dark:text-slate-300 ml-2">
+                    {selectedAppt.requiresInPersonQuote
+                      ? 'Orçamento presencial (sob consulta)'
+                      : selectedAppt.protocolNegotiatedAmount
+                        ? `Negociado: ${formatBRL(selectedAppt.protocolNegotiatedAmount)}`
+                        : 'Protocolo vinculado'}
+                    {selectedAppt.protocolAmountReceived
+                      ? ` · Recebido: ${formatBRL(selectedAppt.protocolAmountReceived)}`
+                      : ''}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedAppt(null);
+                    setActiveScreen('billing');
+                  }}
+                  className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+                >
+                  Atualizar orçamento/recebimento →
+                </button>
+              </div>
+            )}
 
             {selectedAppt.notes && (
               <div className="text-xs">

@@ -16,9 +16,55 @@ import {
 } from '../services/serializer.service';
 
 const PLAN_SPECS = {
-  STARTER: { price: 197, usersLimit: 3, whatsappLimit: 1, aiInteractionsLimit: 1500 },
-  GROWTH: { price: 397, usersLimit: 10, whatsappLimit: 2, aiInteractionsLimit: 5000 },
-  SCALE: { price: 897, usersLimit: 30, whatsappLimit: 6, aiInteractionsLimit: 20000 },
+  STARTER: {
+    id: 'STARTER',
+    name: 'Starter',
+    audience: 'Para operações individuais e pequenas clínicas ou oficinas',
+    price: 197,
+    usersLimit: 3,
+    whatsappLimit: 1,
+    aiInteractionsLimit: 1500,
+    features: [
+      'Até 3 usuários/atendentes',
+      '1 canal WhatsApp conectado',
+      '1.500 interações de IA/mês',
+      'Agenda Inteligente, Protocolos e CRM Kanban',
+      'Suporte por chat e e-mail',
+    ],
+  },
+  GROWTH: {
+    id: 'GROWTH',
+    name: 'Growth',
+    audience: 'Ideal para equipes em crescimento com múltiplas unidades e fila circular',
+    price: 397,
+    usersLimit: 10,
+    whatsappLimit: 2,
+    aiInteractionsLimit: 5000,
+    highlighted: true,
+    features: [
+      'Até 10 usuários/atendentes com Round Robin',
+      '2 canais WhatsApp conectados',
+      '5.000 interações de IA/mês + Base RAG',
+      'Múltiplas unidades, feriados e controle financeiro de serviços',
+      'Lembretes automáticos WhatsApp e Fila de Encaixes',
+    ],
+  },
+  SCALE: {
+    id: 'SCALE',
+    name: 'Scale',
+    audience: 'Operações de alto volume, redes multi-unidade e automações avançadas',
+    price: 897,
+    usersLimit: 30,
+    whatsappLimit: 6,
+    aiInteractionsLimit: 20000,
+    features: [
+      'Até 30 usuários/atendentes com governança completa',
+      '6 canais WhatsApp conectados',
+      '20.000 interações de IA/mês + Multi-LLM',
+      'Campanhas, automações e auditoria avançada LGPD',
+      'Onboarding assistido prioritário',
+    ],
+  },
 } as const;
 
 const updateSubscriptionSchema = z.object({
@@ -38,6 +84,29 @@ const webhookPixSchema = z.object({
 });
 
 export async function billingRoutes(app: FastifyInstance): Promise<void> {
+  // Public plans & pricing catalog (no auth required — accessible before sign up)
+  app.get(
+    '/api/public/plans',
+    {
+      schema: {
+        tags: ['Financeiro & Pix'],
+        summary: 'Lista pública de planos, recursos, limites e condições do teste gratuito de 1 mês',
+      },
+    },
+    async (_request, reply) => {
+      const firstChargeDate = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+      return reply.send({
+        trialDays: 30,
+        sandboxMode: true,
+        firstChargeDate: formatDateBR(firstChargeDate),
+        firstChargeDateIso: firstChargeDate.toISOString(),
+        trialTerms:
+          'Teste gratuito de 30 dias para novos clientes com cartão tokenizado (sem cobrança imediata). Cancele a qualquer momento durante o teste sem nenhum valor cobrado.',
+        plans: [PLAN_SPECS.STARTER, PLAN_SPECS.GROWTH, PLAN_SPECS.SCALE],
+      });
+    }
+  );
+
   app.get(
     '/api/billing/subscription',
     {
@@ -75,6 +144,11 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
           aiInteractionsUsed: tenant.aiInteractionsUsed,
           aiInteractionsLimit: tenant.aiInteractionsLimit,
           renewalDate: tenant.renewalDate,
+          subscriptionStatus: tenant.subscriptionStatus,
+          trialEndsAt: tenant.trialEndsAt ? tenant.trialEndsAt.toISOString() : null,
+          cardBrand: tenant.cardBrand,
+          cardLast4: tenant.cardLast4,
+          cancelledAt: tenant.cancelledAt ? tenant.cancelledAt.toISOString() : null,
         },
         invoices: tenant.billingInvoices.map((inv) => ({
           id: inv.id,
@@ -124,6 +198,111 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
         usersLimit: updated.usersLimit,
         whatsappLimit: updated.whatsappLimit,
         aiInteractionsLimit: updated.aiInteractionsLimit,
+      });
+    }
+  );
+
+  // Save tokenized payment card (sandbox/gateway token ONLY — never full PAN or CVV)
+  app.post(
+    '/api/billing/subscription/payment-method',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['Financeiro & Pix'],
+        summary: 'Salva cartão tokenizado do gateway para assinatura SaaS (sem armazenar número completo)',
+      },
+    },
+    async (request, reply) => {
+      const schema = z.object({
+        cardToken: z.string().trim().min(8).max(120),
+        cardBrand: z.string().trim().min(2).max(40),
+        cardLast4: z.string().trim().regex(/^\d{4}$/, 'Informe os 4 últimos dígitos.'),
+        billingConsent: z.boolean().refine((v) => v === true, 'Confirme o consentimento da recorrência.'),
+      });
+      const parsed = schema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({
+          error: parsed.error.issues[0]?.message || 'Dados do cartão tokenizado inválidos.',
+        });
+      }
+
+      const updated = await prisma.tenant.update({
+        where: { id: request.tenantId },
+        data: {
+          cardToken: parsed.data.cardToken,
+          cardBrand: parsed.data.cardBrand,
+          cardLast4: parsed.data.cardLast4,
+          billingConsentAt: new Date(),
+        },
+      });
+
+      await recordAuditLog({
+        tenantId: request.tenantId,
+        userId: request.user!.sub,
+        action: 'BILLING_CARD_TOKEN_SAVED',
+        entity: 'tenants',
+        entityId: updated.id,
+        metadata: { cardBrand: updated.cardBrand, cardLast4: updated.cardLast4 },
+        ipAddress: request.ip,
+      });
+
+      return reply.send({
+        ok: true,
+        cardBrand: updated.cardBrand,
+        cardLast4: updated.cardLast4,
+        billingConsentAt: updated.billingConsentAt?.toISOString() ?? null,
+      });
+    }
+  );
+
+  // Cancel during 30-day free trial without any charge
+  app.post(
+    '/api/billing/subscription/cancel-trial',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['Financeiro & Pix'],
+        summary: 'Cancela a renovação automática durante o período de teste gratuito sem cobrança',
+      },
+    },
+    async (request, reply) => {
+      const schema = z.object({
+        reason: z.string().max(300).optional(),
+      });
+      const parsed = schema.safeParse(request.body ?? {});
+
+      const tenant = await prisma.tenant.findUnique({ where: { id: request.tenantId } });
+      if (!tenant) {
+        return reply.status(404).send({ error: 'Empresa não encontrada.' });
+      }
+
+      const now = new Date();
+      const updated = await prisma.tenant.update({
+        where: { id: tenant.id },
+        data: {
+          subscriptionStatus: 'CANCELLED',
+          cancelledAt: now,
+        },
+      });
+
+      await recordAuditLog({
+        tenantId: tenant.id,
+        userId: request.user!.sub,
+        action: 'BILLING_TRIAL_CANCELLED',
+        entity: 'tenants',
+        entityId: tenant.id,
+        metadata: {
+          reason: parsed.success ? parsed.data.reason || null : null,
+          trialEndsAt: tenant.trialEndsAt?.toISOString() ?? null,
+        },
+        ipAddress: request.ip,
+      });
+
+      return reply.send({
+        ok: true,
+        subscriptionStatus: updated.subscriptionStatus,
+        cancelledAt: updated.cancelledAt?.toISOString() ?? null,
+        message: 'Renovação automática cancelada com sucesso. Nenhuma cobrança será realizada.',
       });
     }
   );

@@ -16,6 +16,7 @@ import { prisma } from '../lib/prisma';
 import { emitToTenant } from '../lib/socket';
 import { formatPhoneDisplay, normalizePhoneDigits } from './serializer.service';
 import { whatsAppManager } from '../providers/whatsapp/WhatsAppManager';
+import { createOrReuseProtocolForAppointment } from './protocol.service';
 import {
   scheduleAppointmentReminders,
   triggerImmediateAppointmentNotification,
@@ -28,6 +29,17 @@ export interface DayHoursConfig {
   close: string; // "18:00"
   breakStart?: string; // "12:00"
   breakEnd?: string; // "13:00"
+}
+
+export interface UnitHoliday {
+  id?: string;
+  date: string; // YYYY-MM-DD
+  name: string;
+  isOpen: boolean;
+  open?: string;
+  close?: string;
+  breakStart?: string;
+  breakEnd?: string;
 }
 
 export type BusinessHoursMap = Record<string, DayHoursConfig>;
@@ -80,6 +92,10 @@ const APPOINTMENT_INCLUDE = {
   professional: true,
   service: true,
   unit: true,
+  serviceProtocols: {
+    orderBy: { createdAt: 'desc' as const },
+    take: 1,
+  },
 } as const;
 
 export type FullAppointment = Prisma.AppointmentGetPayload<{
@@ -150,13 +166,59 @@ export type ProfessionalWithUnitSchedules = Professional & {
   unitSchedules?: (ProfessionalUnitSchedule & { unit?: Unit | null })[];
 };
 
+export function resolveUnitHolidayForDate(
+  unit: Unit | null | undefined,
+  dateStr?: string
+): UnitHoliday | null {
+  if (!unit || !dateStr) return null;
+  const raw = (unit as any).holidays;
+  if (!Array.isArray(raw)) return null;
+  const found = raw.find(
+    (h: any) => h && typeof h === 'object' && String(h.date || '').trim() === dateStr
+  );
+  if (!found) return null;
+  return {
+    id: found.id,
+    date: String(found.date),
+    name: String(found.name || 'Feriado'),
+    isOpen: Boolean(found.isOpen),
+    open: found.open || undefined,
+    close: found.close || undefined,
+    breakStart: found.breakStart || undefined,
+    breakEnd: found.breakEnd || undefined,
+  };
+}
+
 function getEffectiveDayHours(
   config: ScheduleConfig,
   professional: ProfessionalWithUnitSchedules | null,
   dayOfWeek: number,
   service?: ScheduleService | null,
-  unit?: Unit | null
-): DayHoursConfig {
+  unit?: Unit | null,
+  dateStr?: string
+): DayHoursConfig & { holidayName?: string } {
+  // 0. Unit-specific holiday rules take absolute precedence on that calendar date!
+  const holiday = resolveUnitHolidayForDate(unit, dateStr);
+  if (holiday) {
+    if (!holiday.isOpen) {
+      return {
+        enabled: false,
+        open: '00:00',
+        close: '00:00',
+        holidayName: holiday.name,
+      };
+    }
+    return {
+      enabled: true,
+      open: holiday.open || '08:00',
+      close: holiday.close || '18:00',
+      ...(holiday.breakStart && holiday.breakEnd
+        ? { breakStart: holiday.breakStart, breakEnd: holiday.breakEnd }
+        : {}),
+      holidayName: holiday.name,
+    };
+  }
+
   const key = String(dayOfWeek);
   // 1. Service-specific availability rules override store hours
   const svcHours = service?.availabilityRules as BusinessHoursMap | null | undefined;
@@ -529,12 +591,30 @@ export async function getAvailableSlots(params: {
   const dayEnd = buildBrazilDateTime(params.date, '23:59');
   const { dayOfWeek } = getBrazilDateParts(dayStart);
 
-  const dayHours = getEffectiveDayHours(config, professional, dayOfWeek, service, unit);
+  const effectiveUnit =
+    unit ??
+    (professional?.unitId
+      ? await prisma.unit.findFirst({ where: { id: professional.unitId, tenantId: params.tenantId } })
+      : await prisma.unit.findFirst({
+          where: { tenantId: params.tenantId, isActive: true },
+          orderBy: { createdAt: 'asc' },
+        }));
+
+  const dayHours = getEffectiveDayHours(
+    config,
+    professional,
+    dayOfWeek,
+    service,
+    effectiveUnit,
+    params.date
+  );
   if (!dayHours.enabled) {
     return {
       date: params.date,
       isOpen: false,
-      reason: 'Estabelecimento ou profissional não funciona neste dia.',
+      reason: dayHours.holidayName
+        ? `Feriado (${dayHours.holidayName}) — unidade fechada nesta data.`
+        : 'Estabelecimento ou profissional não funciona neste dia.',
       durationMinutes,
       bufferMinutes,
       slots: [],
@@ -720,18 +800,23 @@ async function validateSlotInsideTx(
     }
   }
 
-  const dayHours = getEffectiveDayHours(config, professional, startParts.dayOfWeek, params.service);
+  const resolvedUnit = unitId
+    ? await tx.unit.findFirst({ where: { id: unitId, tenantId } })
+    : await tx.unit.findFirst({ where: { tenantId, isActive: true }, orderBy: { createdAt: 'asc' } });
+
+  const dayHours = getEffectiveDayHours(
+    config,
+    professional,
+    startParts.dayOfWeek,
+    params.service,
+    resolvedUnit,
+    startParts.dateStr
+  );
   if (!dayHours.enabled) {
-    const alts = await findAlternativeSlots({
-      tenantId,
-      aroundDate: startAt,
-      durationMinutes,
-      professionalId: professional?.id,
-      unitId,
-    });
     throw new ScheduleValidationError(
-      'Não há funcionamento configurado para este dia da semana.',
-      alts
+      dayHours.holidayName
+        ? `Unidade fechada devido ao feriado "${dayHours.holidayName}" nesta data.`
+        : 'Não há funcionamento configurado para este dia da semana.'
     );
   }
 
@@ -741,16 +826,8 @@ async function validateSlotInsideTx(
   const closeMin = parseHHMMToMinutes(dayHours.close);
 
   if (startMin < openMin || endMin > closeMin || startParts.dateStr !== endParts.dateStr) {
-    const alts = await findAlternativeSlots({
-      tenantId,
-      aroundDate: startAt,
-      durationMinutes,
-      professionalId: professional?.id,
-      unitId,
-    });
     throw new ScheduleValidationError(
-      `Horário fora do expediente (${dayHours.open} às ${dayHours.close}).`,
-      alts
+      `Horário fora do expediente (${dayHours.open} às ${dayHours.close}).`
     );
   }
 
@@ -758,16 +835,8 @@ async function validateSlotInsideTx(
     const bStart = parseHHMMToMinutes(dayHours.breakStart);
     const bEnd = parseHHMMToMinutes(dayHours.breakEnd);
     if (startMin < bEnd && endMin > bStart) {
-      const alts = await findAlternativeSlots({
-        tenantId,
-        aroundDate: startAt,
-        durationMinutes,
-        professionalId: professional?.id,
-        unitId,
-      });
       throw new ScheduleConflictError(
-        `Horário coincide com o intervalo/almoço (${dayHours.breakStart} às ${dayHours.breakEnd}).`,
-        alts
+        `Horário coincide com o intervalo/almoço (${dayHours.breakStart} às ${dayHours.breakEnd}).`
       );
     }
   }
@@ -793,16 +862,8 @@ async function validateSlotInsideTx(
   });
 
   if (blockConflict) {
-    const alts = await findAlternativeSlots({
-      tenantId,
-      aroundDate: startAt,
-      durationMinutes,
-      professionalId: professional?.id,
-      unitId,
-    });
     throw new ScheduleConflictError(
-      `Horário indisponível devido ao bloqueio "${blockConflict.title}".`,
-      alts
+      `Horário indisponível devido ao bloqueio "${blockConflict.title}".`
     );
   }
 
@@ -835,16 +896,8 @@ async function validateSlotInsideTx(
     : Math.max(1, config.maxConcurrentPerSlot);
 
   if (conflicts.length >= maxConcurrent) {
-    const alts = await findAlternativeSlots({
-      tenantId,
-      aroundDate: startAt,
-      durationMinutes,
-      professionalId: professional?.id,
-      unitId,
-    });
     throw new ScheduleConflictError(
-      'Este horário já está ocupado para o profissional/unidade selecionado.',
-      alts
+      'Este horário já está ocupado para o profissional/unidade selecionado.'
     );
   }
 }
@@ -852,6 +905,7 @@ async function validateSlotInsideTx(
 function serializeAppointment(appt: FullAppointment) {
   const startParts = getBrazilDateParts(appt.startAt);
   const endParts = getBrazilDateParts(appt.endAt);
+  const proto = appt.serviceProtocols?.[0] ?? null;
   return {
     id: appt.id,
     tenantId: appt.tenantId,
@@ -860,6 +914,8 @@ function serializeAppointment(appt: FullAppointment) {
     clientPhone: appt.clientPhone,
     serviceId: appt.serviceId,
     serviceName: appt.serviceName,
+    requiresInPersonQuote: Boolean(appt.service?.requiresInPersonQuote),
+    servicePrice: appt.service?.price ?? 0,
     professionalId: appt.professionalId,
     professionalName: appt.professional?.name ?? null,
     professionalColor: appt.professional?.color ?? '#4f46e5',
@@ -876,6 +932,11 @@ function serializeAppointment(appt: FullAppointment) {
     notes: appt.notes ?? '',
     internalNotes: appt.internalNotes ?? '',
     createdByType: appt.createdByType,
+    protocolId: proto?.id ?? null,
+    protocolCode: proto?.code ?? null,
+    protocolQuoteStatus: proto?.quoteStatus ?? null,
+    protocolNegotiatedAmount: proto?.negotiatedAmount ?? 0,
+    protocolAmountReceived: proto?.amountReceived ?? 0,
     createdAt: appt.createdAt.toISOString(),
     updatedAt: appt.updatedAt.toISOString(),
   };
@@ -991,7 +1052,7 @@ export async function createAppointment(params: {
   const clientPhone = rawPhone ? formatPhoneDisplay(rawPhone) : '';
   const serviceName = params.serviceName?.trim() || service?.name || 'Atendimento';
 
-  // Auto-link contact by phone if not passed
+  // Auto-link or create contact by phone so every appointment can carry a unique ServiceProtocol
   let linkedContactId = contact?.id ?? null;
   if (!linkedContactId && rawPhone) {
     const norm = normalizePhoneDigits(rawPhone);
@@ -1001,61 +1062,99 @@ export async function createAppointment(params: {
       });
       if (found) {
         linkedContactId = found.id;
+      } else {
+        const autoContact = await prisma.contact.create({
+          data: {
+            tenantId: params.tenantId,
+            name: clientName,
+            phone: clientPhone || rawPhone,
+            phoneNormalized: norm,
+            origin: params.actor.type === 'AI' ? 'WhatsApp Direto' : 'Agenda',
+            stage: 'qualificado_ia',
+            lgpdConsent: true,
+            lgpdConsentAt: new Date(),
+            lgpdStatus: 'ativo',
+          },
+        });
+        linkedContactId = autoContact.id;
       }
     }
   }
 
-  const created = await prisma.$transaction(async (tx) => {
-    await validateSlotInsideTx(tx, {
-      tenantId: params.tenantId,
-      config,
-      startAt: params.startAt,
-      endAt,
-      durationMinutes,
-      bufferMinutes,
-      service,
-      professional,
-      unitId: resolvedUnitId,
-      ignoreMinAdvance: params.ignoreMinAdvance ?? params.actor.type !== 'AI',
-    });
-
-    const appt = await tx.appointment.create({
-      data: {
+  let created: FullAppointment;
+  try {
+    created = await prisma.$transaction(async (tx) => {
+      await validateSlotInsideTx(tx, {
         tenantId: params.tenantId,
-        contactId: linkedContactId,
-        clientName,
-        clientPhone,
-        serviceId: service?.id ?? null,
-        serviceName,
-        professionalId: professional?.id ?? null,
-        unitId: resolvedUnitId,
+        config,
         startAt: params.startAt,
         endAt,
         durationMinutes,
-        status: params.status ?? 'SCHEDULED',
-        origin: params.origin ?? (params.actor.type === 'AI' ? 'AI' : 'MANUAL'),
-        notes: params.notes ?? null,
-        internalNotes: params.internalNotes ?? null,
-        createdByType: params.actor.type,
-        createdByUserId: params.actor.userId ?? null,
-      },
-      include: APPOINTMENT_INCLUDE,
-    });
+        bufferMinutes,
+        service,
+        professional,
+        unitId: resolvedUnitId,
+        ignoreMinAdvance: params.ignoreMinAdvance ?? params.actor.type !== 'AI',
+      });
 
-    await tx.appointmentAudit.create({
-      data: {
+      const appt = await tx.appointment.create({
+        data: {
+          tenantId: params.tenantId,
+          contactId: linkedContactId,
+          clientName,
+          clientPhone,
+          serviceId: service?.id ?? null,
+          serviceName,
+          professionalId: professional?.id ?? null,
+          unitId: resolvedUnitId,
+          startAt: params.startAt,
+          endAt,
+          durationMinutes,
+          status: params.status ?? 'SCHEDULED',
+          origin: params.origin ?? (params.actor.type === 'AI' ? 'AI' : 'MANUAL'),
+          notes: params.notes ?? null,
+          internalNotes: params.internalNotes ?? null,
+          createdByType: params.actor.type,
+          createdByUserId: params.actor.userId ?? null,
+        },
+        include: APPOINTMENT_INCLUDE,
+      });
+
+      await tx.appointmentAudit.create({
+        data: {
+          tenantId: params.tenantId,
+          appointmentId: appt.id,
+          actorType: params.actor.type,
+          actorUserId: params.actor.userId ?? null,
+          actorName: params.actor.name,
+          action: 'CREATED',
+          newData: serializeAppointment(appt) as unknown as Prisma.InputJsonValue,
+        },
+      });
+
+      return appt;
+    });
+  } catch (err) {
+    if (
+      (err instanceof ScheduleConflictError || err instanceof ScheduleValidationError) &&
+      err.alternatives.length === 0
+    ) {
+      const alternatives = await findAlternativeSlots({
         tenantId: params.tenantId,
-        appointmentId: appt.id,
-        actorType: params.actor.type,
-        actorUserId: params.actor.userId ?? null,
-        actorName: params.actor.name,
-        action: 'CREATED',
-        newData: serializeAppointment(appt) as unknown as Prisma.InputJsonValue,
-      },
-    });
-
-    return appt;
-  });
+        aroundDate: params.startAt,
+        serviceId: service?.id ?? null,
+        durationMinutes,
+        professionalId: professional?.id ?? null,
+        unitId: resolvedUnitId,
+        limit: 4,
+      }).catch(() => []);
+      if (err instanceof ScheduleConflictError) {
+        throw new ScheduleConflictError(err.message, alternatives);
+      }
+      throw new ScheduleValidationError(err.message, alternatives);
+    }
+    throw err;
+  }
 
   await recordAuditLog({
     tenantId: params.tenantId,
@@ -1073,6 +1172,28 @@ export async function createAppointment(params: {
     ipAddress: params.actor.ipAddress ?? null,
   });
 
+  // Create unique ServiceProtocol linked to this appointment/client/service/professional
+  let createdProtocol: Awaited<ReturnType<typeof createOrReuseProtocolForAppointment>> | null = null;
+  if (linkedContactId) {
+    try {
+      createdProtocol = await createOrReuseProtocolForAppointment({
+        tenantId: params.tenantId,
+        contactId: linkedContactId,
+        appointmentId: created.id,
+        serviceId: service?.id ?? null,
+        serviceName: created.serviceName,
+        professionalId: professional?.id ?? null,
+        assignedUserId: professional?.userId ?? params.actor.userId ?? null,
+        isInPersonQuote: Boolean(service?.requiresInPersonQuote),
+        quotedAmount: service?.requiresInPersonQuote ? 0 : service?.price ?? 0,
+        notes: params.notes ?? '',
+        actorUserId: params.actor.userId ?? null,
+      });
+    } catch (err) {
+      console.warn('[Schedule] Protocol auto-create warning:', err);
+    }
+  }
+
   // Schedule reminders + send immediate WhatsApp confirmation
   await Promise.allSettled([
     triggerImmediateAppointmentNotification({
@@ -1088,7 +1209,18 @@ export async function createAppointment(params: {
     }),
   ]);
 
-  const dto = serializeAppointment(created);
+  const dto = {
+    ...serializeAppointment(created),
+    ...(createdProtocol
+      ? {
+          protocolId: createdProtocol.id,
+          protocolCode: createdProtocol.code,
+          protocolQuoteStatus: createdProtocol.quoteStatus,
+          protocolNegotiatedAmount: createdProtocol.negotiatedAmount,
+          protocolAmountReceived: createdProtocol.amountReceived,
+        }
+      : {}),
+  };
   emitToTenant(params.tenantId, 'schedule:updated', {
     tenantId: params.tenantId,
     action: 'CREATED',
@@ -1179,67 +1311,90 @@ export async function updateAppointment(params: {
       ? 'STATUS_CHANGED'
       : 'UPDATED';
 
-  const updated = await prisma.$transaction(async (tx) => {
-    if (
-      (isTimeChanged || isResourceChanged) &&
-      (params.status ?? existing.status) !== 'CANCELLED' &&
-      (params.status ?? existing.status) !== 'NO_SHOW'
-    ) {
-      await validateSlotInsideTx(tx, {
-        tenantId: params.tenantId,
-        config,
-        startAt: nextStartAt,
-        endAt: nextEndAt,
-        durationMinutes: nextDuration,
-        bufferMinutes,
-        service,
-        professional,
-        unitId: unit?.id ?? professional?.unitId ?? null,
-        excludeAppointmentId: existing.id,
-        ignoreMinAdvance: params.ignoreMinAdvance ?? params.actor.type !== 'AI',
-      });
-    }
+  let updated: FullAppointment;
+  try {
+    updated = await prisma.$transaction(async (tx) => {
+      if (
+        (isTimeChanged || isResourceChanged) &&
+        (params.status ?? existing.status) !== 'CANCELLED' &&
+        (params.status ?? existing.status) !== 'NO_SHOW'
+      ) {
+        await validateSlotInsideTx(tx, {
+          tenantId: params.tenantId,
+          config,
+          startAt: nextStartAt,
+          endAt: nextEndAt,
+          durationMinutes: nextDuration,
+          bufferMinutes,
+          service,
+          professional,
+          unitId: unit?.id ?? professional?.unitId ?? null,
+          excludeAppointmentId: existing.id,
+          ignoreMinAdvance: params.ignoreMinAdvance ?? params.actor.type !== 'AI',
+        });
+      }
 
-    const appt = await tx.appointment.update({
-      where: { id: existing.id },
-      data: {
-        contactId: params.contactId !== undefined ? params.contactId : existing.contactId,
-        clientName: params.clientName?.trim() || existing.clientName,
-        clientPhone: params.clientPhone
-          ? formatPhoneDisplay(params.clientPhone)
-          : existing.clientPhone,
+      const appt = await tx.appointment.update({
+        where: { id: existing.id },
+        data: {
+          contactId: params.contactId !== undefined ? params.contactId : existing.contactId,
+          clientName: params.clientName?.trim() || existing.clientName,
+          clientPhone: params.clientPhone
+            ? formatPhoneDisplay(params.clientPhone)
+            : existing.clientPhone,
+          serviceId: service?.id ?? null,
+          serviceName:
+            params.serviceName?.trim() ||
+            (params.serviceId && service ? service.name : existing.serviceName),
+          professionalId: professional?.id ?? null,
+          unitId: unit?.id ?? professional?.unitId ?? null,
+          startAt: nextStartAt,
+          endAt: nextEndAt,
+          durationMinutes: nextDuration,
+          status: params.status ?? existing.status,
+          notes: params.notes !== undefined ? params.notes : existing.notes,
+          internalNotes:
+            params.internalNotes !== undefined ? params.internalNotes : existing.internalNotes,
+        },
+        include: APPOINTMENT_INCLUDE,
+      });
+
+      await tx.appointmentAudit.create({
+        data: {
+          tenantId: params.tenantId,
+          appointmentId: appt.id,
+          actorType: params.actor.type,
+          actorUserId: params.actor.userId ?? null,
+          actorName: params.actor.name,
+          action: auditAction,
+          previousData: previousDto as unknown as Prisma.InputJsonValue,
+          newData: serializeAppointment(appt) as unknown as Prisma.InputJsonValue,
+        },
+      });
+
+      return appt;
+    });
+  } catch (err) {
+    if (
+      (err instanceof ScheduleConflictError || err instanceof ScheduleValidationError) &&
+      err.alternatives.length === 0
+    ) {
+      const alternatives = await findAlternativeSlots({
+        tenantId: params.tenantId,
+        aroundDate: nextStartAt,
         serviceId: service?.id ?? null,
-        serviceName:
-          params.serviceName?.trim() ||
-          (params.serviceId && service ? service.name : existing.serviceName),
+        durationMinutes: nextDuration,
         professionalId: professional?.id ?? null,
         unitId: unit?.id ?? professional?.unitId ?? null,
-        startAt: nextStartAt,
-        endAt: nextEndAt,
-        durationMinutes: nextDuration,
-        status: params.status ?? existing.status,
-        notes: params.notes !== undefined ? params.notes : existing.notes,
-        internalNotes:
-          params.internalNotes !== undefined ? params.internalNotes : existing.internalNotes,
-      },
-      include: APPOINTMENT_INCLUDE,
-    });
-
-    await tx.appointmentAudit.create({
-      data: {
-        tenantId: params.tenantId,
-        appointmentId: appt.id,
-        actorType: params.actor.type,
-        actorUserId: params.actor.userId ?? null,
-        actorName: params.actor.name,
-        action: auditAction,
-        previousData: previousDto as unknown as Prisma.InputJsonValue,
-        newData: serializeAppointment(appt) as unknown as Prisma.InputJsonValue,
-      },
-    });
-
-    return appt;
-  });
+        limit: 4,
+      }).catch(() => []);
+      if (err instanceof ScheduleConflictError) {
+        throw new ScheduleConflictError(err.message, alternatives);
+      }
+      throw new ScheduleValidationError(err.message, alternatives);
+    }
+    throw err;
+  }
 
   await recordAuditLog({
     tenantId: params.tenantId,
