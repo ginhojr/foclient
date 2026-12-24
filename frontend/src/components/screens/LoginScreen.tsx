@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useFoclient } from '../../context/FoclientContext';
 import { BusinessNiche } from '../../types/foclient';
+import { BrandLogo } from '../BrandLogo';
 
 const MVP_NICHES: {
   id: BusinessNiche;
@@ -112,16 +113,11 @@ export function LoginScreen() {
       {/* Left Brand Showcase */}
       <div className="hidden lg:flex lg:w-1/2 bg-slate-900 text-white p-12 flex-col justify-between relative overflow-hidden">
         <div className="relative z-10">
-          <div className="flex items-center gap-3 mb-10">
-            <div className="w-10 h-10 rounded-xl bg-indigo-600 flex items-center justify-center font-bold text-base shadow-md">
-              FC
-            </div>
-            <div>
-              <span className="text-xl font-bold tracking-tight">FOCLIENT</span>
-              <span className="ml-2 px-2 py-0.5 text-[11px] rounded-full bg-indigo-500/20 text-indigo-300 font-medium">
-                SaaS Multi-tenant
-              </span>
-            </div>
+          <div className="flex items-center gap-3.5 mb-10">
+            <BrandLogo surface="dark" className="h-10 w-auto" />
+            <span className="px-2.5 py-0.5 text-[11px] rounded-full bg-indigo-500/20 text-indigo-300 font-medium border border-indigo-400/20">
+              SaaS Multi-tenant
+            </span>
           </div>
 
           <h1 className="text-3xl xl:text-4xl font-bold tracking-tight leading-tight max-w-lg">
@@ -160,11 +156,8 @@ export function LoginScreen() {
       {/* Right Auth Form */}
       <div className="flex-1 flex items-center justify-center p-6 sm:p-10">
         <div className="w-full max-w-md space-y-6">
-          <div className="flex items-center gap-2.5 lg:hidden">
-            <div className="w-9 h-9 rounded-lg bg-indigo-600 text-white font-bold flex items-center justify-center">
-              FC
-            </div>
-            <span className="text-lg font-bold text-slate-900 dark:text-white">FOCLIENT</span>
+          <div className="flex items-center lg:hidden">
+            <BrandLogo surface="auto" className="h-9 w-auto" />
           </div>
 
           <div>

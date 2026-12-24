@@ -1,5 +1,6 @@
 import React from 'react';
 import { AppShell } from './components/AppShell';
+import { BrandLogo } from './components/BrandLogo';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { AIAgentStudioScreen } from './components/screens/AIAgentStudioScreen';
 import { BillingScreen } from './components/screens/BillingScreen';
@@ -54,8 +55,9 @@ function AuthenticatedAppGate() {
 
   if (!authReady) {
     return (
-      <div className="h-screen w-full flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 text-sm font-medium">
-        Conectando ao FOCLIENT Cloud (Neon PostgreSQL)...
+      <div className="h-screen w-full flex flex-col items-center justify-center gap-4 bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 text-sm font-medium">
+        <BrandLogo surface="auto" className="h-10 w-auto" />
+        <span>Conectando ao FOCLIENT Cloud (Neon PostgreSQL)...</span>
       </div>
     );
   }

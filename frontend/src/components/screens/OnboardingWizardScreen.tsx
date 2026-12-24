@@ -26,6 +26,7 @@ import { useFoclient } from '../../context/FoclientContext';
 import { api } from '../../services/api';
 import { BusinessNiche, DayHoursConfig } from '../../types/foclient';
 import { formatBRL } from '../../utils/foclientLogic';
+import { BrandLogo } from '../BrandLogo';
 
 type BusinessHoursMap = Record<string, DayHoursConfig>;
 
@@ -716,6 +717,14 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
   return (
     <div className={mandatory ? 'min-h-screen bg-slate-50 dark:bg-slate-950 py-6 px-4 sm:px-8' : 'max-w-5xl mx-auto pb-10'}>
       <div className="max-w-5xl mx-auto space-y-6">
+        {mandatory && (
+          <div className="flex items-center justify-between">
+            <BrandLogo surface="auto" className="h-8 w-auto" />
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              {activeTenant?.name}
+            </span>
+          </div>
+        )}
         {/* Header */}
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-4">

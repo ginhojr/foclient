@@ -27,6 +27,7 @@ import {
 import { useFoclient } from '../context/FoclientContext';
 import { ScreenId } from '../types/foclient';
 import { calculateTenantMetrics, getInitials } from '../utils/foclientLogic';
+import { BrandLogo } from './BrandLogo';
 
 const SCREEN_META: Record<ScreenId, { title: string; subtitle: string }> = {
   dashboard: {
@@ -161,13 +162,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Brand + Tenant Switcher */}
       <div className="p-4 border-b border-slate-200 dark:border-slate-800">
         <div className="flex items-center justify-between mb-3.5">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center text-white font-bold text-sm tracking-tight shadow-xs">
-              FC
-            </div>
-            <span className="text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
-              FOCLIENT
-            </span>
+          <div className="flex items-center">
+            <BrandLogo surface="auto" className="h-8 w-auto" />
           </div>
           <button
             type="button"
