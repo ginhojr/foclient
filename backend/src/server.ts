@@ -78,7 +78,7 @@ async function bootstrap() {
         status: 'ok',
         database: 'neon-postgresql-connected',
         tenantsCount: tenantCount,
-        whatsappEngine: 'Baileys Multi-Device WebSocket + Meta Cloud API Adapter',
+        whatsappEngine: 'Baileys 7.3 Multi-Device WebSocket + Meta Cloud API Adapter',
         timestamp: new Date().toISOString(),
       };
     }

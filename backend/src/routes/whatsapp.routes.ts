@@ -107,7 +107,17 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
 
       const { to, text } = parsed.data;
       const provider = await whatsAppManager.getProviderForTenant(request.tenantId);
-      const sent = await provider.sendText(request.tenantId, to, text);
+
+      let sent;
+      try {
+        sent = await provider.sendText(request.tenantId, to, text);
+      } catch (err: any) {
+        const reason = err?.message || 'Erro desconhecido no protocolo WhatsApp';
+        request.log.error({ err, tenantId: request.tenantId, to }, '[WhatsApp Send] Failed');
+        return reply.status(502).send({
+          error: `Falha ao enviar mensagem pelo WhatsApp (${reason}). Verifique se o número possui WhatsApp ativo e se a sessão está conectada.`,
+        });
+      }
 
       const normalized = normalizePhoneDigits(to);
       if (normalized) {
@@ -140,7 +150,13 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
               status: 'OPEN',
               unreadCount: 0,
               channel: 'WhatsApp Oficial',
+              lastMessageAt: new Date(),
             },
+          });
+        } else {
+          await prisma.conversation.update({
+            where: { id: conv.id },
+            data: { lastMessageAt: new Date() },
           });
         }
 

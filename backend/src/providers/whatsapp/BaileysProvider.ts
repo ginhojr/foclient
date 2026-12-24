@@ -43,6 +43,7 @@ interface TenantSessionRuntime {
   phoneNumber: string | null;
   reconnectAttempts: number;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
+  connectGuardTimer: ReturnType<typeof setTimeout> | null;
   hadCredsBeforeConnect: boolean;
   sentExternalIds: Set<string>;
   processedExternalIds: Set<string>;
@@ -147,6 +148,7 @@ export class BaileysProvider implements IWhatsAppProvider {
         phoneNumber: null,
         reconnectAttempts: 0,
         reconnectTimer: null,
+        connectGuardTimer: null,
         hadCredsBeforeConnect: false,
         sentExternalIds: new Set<string>(),
         processedExternalIds: new Set<string>(),
@@ -229,6 +231,10 @@ export class BaileysProvider implements IWhatsAppProvider {
       clearTimeout(rt.reconnectTimer);
       rt.reconnectTimer = null;
     }
+    if (rt.connectGuardTimer) {
+      clearTimeout(rt.connectGuardTimer);
+      rt.connectGuardTimer = null;
+    }
 
     if (rt.sock && (rt.status === 'CONNECTED' || rt.status === 'QR_READY')) {
       return this.getStatus(tenantId);
@@ -267,13 +273,26 @@ export class BaileysProvider implements IWhatsAppProvider {
       version,
       auth: state,
       logger: silentLogger as any,
-      printQRInTerminal: false,
       browser: Browsers.ubuntu('Chrome'),
+      connectTimeoutMs: 20000,
+      defaultQueryTimeoutMs: 60000,
       syncFullHistory: false,
       markOnlineOnConnect: false,
     });
 
     rt.sock = sock;
+
+    // Guard against stalled handshakes so a session can never stay stuck in CONNECTING forever
+    rt.connectGuardTimer = setTimeout(() => {
+      if (rt.sock === sock && rt.status === 'CONNECTING') {
+        console.warn(`[BaileysProvider] Handshake timeout (25s) in CONNECTING for tenant ${tenantId}; resetting socket.`);
+        try {
+          sock.end(new Error('WhatsApp handshake timeout'));
+        } catch {
+          // ignore
+        }
+      }
+    }, 25000);
 
     sock.ev.on('creds.update', saveCreds);
 
@@ -282,6 +301,10 @@ export class BaileysProvider implements IWhatsAppProvider {
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
+        if (rt.connectGuardTimer) {
+          clearTimeout(rt.connectGuardTimer);
+          rt.connectGuardTimer = null;
+        }
         try {
           const dataUrl = await QRCode.toDataURL(qr, {
             width: 320,
@@ -312,6 +335,10 @@ export class BaileysProvider implements IWhatsAppProvider {
       }
 
       if (connection === 'open') {
+        if (rt.connectGuardTimer) {
+          clearTimeout(rt.connectGuardTimer);
+          rt.connectGuardTimer = null;
+        }
         const rawUserId = sock.user?.id ?? '';
         const rawPhone = rawUserId.split(':')[0]?.split('@')[0] ?? '';
         const formattedPhone = rawPhone ? formatPhoneDisplay(rawPhone) : null;
@@ -333,7 +360,15 @@ export class BaileysProvider implements IWhatsAppProvider {
       }
 
       if (connection === 'close') {
+        if (rt.connectGuardTimer) {
+          clearTimeout(rt.connectGuardTimer);
+          rt.connectGuardTimer = null;
+        }
         const statusCode = (lastDisconnect?.error as any)?.output?.statusCode;
+        const disconnectMsg = (lastDisconnect?.error as any)?.message || 'unknown';
+        console.warn(
+          `[BaileysProvider] Connection closed for tenant ${tenantId} (statusCode=${statusCode ?? 'none'}, msg=${disconnectMsg}, attempts=${rt.reconnectAttempts})`
+        );
         // ONLY wipe persisted credentials when WhatsApp explicitly revoked/logged out the session (401)
         // or reported a corrupted session (500 badSession). NEVER wipe on 405, 440, 515, 408 or network drops!
         const isExplicitLogout =
@@ -831,6 +866,10 @@ export class BaileysProvider implements IWhatsAppProvider {
       clearTimeout(rt.reconnectTimer);
       rt.reconnectTimer = null;
     }
+    if (rt?.connectGuardTimer) {
+      clearTimeout(rt.connectGuardTimer);
+      rt.connectGuardTimer = null;
+    }
 
     if (rt?.sock) {
       const oldSock = rt.sock;
@@ -879,7 +918,8 @@ export class BaileysProvider implements IWhatsAppProvider {
 
   private async resolveTargetJid(
     rt: TenantSessionRuntime,
-    toPhone: string
+    toPhone: string,
+    skipCache = false
   ): Promise<string> {
     if (toPhone.includes('@')) return toPhone;
     const digits = normalizePhoneDigits(toPhone);
@@ -887,8 +927,10 @@ export class BaileysProvider implements IWhatsAppProvider {
       throw new Error('Número de telefone inválido para envio no WhatsApp.');
     }
 
-    const cachedJid = rt.jidByNormalizedPhone.get(digits);
-    if (cachedJid) return cachedJid;
+    if (!skipCache) {
+      const cachedJid = rt.jidByNormalizedPhone.get(digits);
+      if (cachedJid) return cachedJid;
+    }
 
     if (rt.sock) {
       try {
@@ -906,8 +948,17 @@ export class BaileysProvider implements IWhatsAppProvider {
             return altResults[0].jid;
           }
         }
-      } catch {
-        // Fallback to standard JID construction
+        // Brazilian missing 9th digit fallback (12 digits -> insert 9 after DDD)
+        if (digits.startsWith('55') && digits.length === 12) {
+          const with9 = digits.slice(0, 4) + '9' + digits.slice(4);
+          const altResults = await rt.sock.onWhatsApp(with9);
+          if (altResults && altResults.length > 0 && altResults[0].exists) {
+            rt.jidByNormalizedPhone.set(digits, altResults[0].jid);
+            return altResults[0].jid;
+          }
+        }
+      } catch (err) {
+        console.warn('[BaileysProvider] onWhatsApp lookup fallback:', (err as any)?.message || err);
       }
     }
 
@@ -958,8 +1009,25 @@ export class BaileysProvider implements IWhatsAppProvider {
       };
     }
 
+    const digits = normalizePhoneDigits(toPhone);
     const jid = await this.resolveTargetJid(rt, toPhone);
-    return this.sendTextToJid(tenantId, jid, text);
+    try {
+      return await this.sendTextToJid(tenantId, jid, text);
+    } catch (err: any) {
+      console.warn(
+        `[BaileysProvider] sendText failed for jid=${jid} (tenant=${tenantId}):`,
+        err?.message || err
+      );
+      if (digits) {
+        rt.jidByNormalizedPhone.delete(digits);
+      }
+      // Retry once with a fresh JID lookup if the first attempt hit a stale JID or protocol error
+      const freshJid = await this.resolveTargetJid(rt, toPhone, true);
+      if (freshJid !== jid) {
+        return await this.sendTextToJid(tenantId, freshJid, text);
+      }
+      throw err;
+    }
   }
 
   public async sendMedia(

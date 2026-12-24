@@ -94,7 +94,13 @@ export async function apiRequest<T = any>(
     let alternatives: any[] | undefined;
     try {
       const body = await res.json();
-      if (body?.error) errMsg = body.error;
+      if (body?.error && body?.message && body.error === 'Internal Server Error') {
+        errMsg = body.message;
+      } else if (body?.error) {
+        errMsg = body.error;
+      } else if (body?.message) {
+        errMsg = body.message;
+      }
       if (Array.isArray(body?.alternatives)) alternatives = body.alternatives;
     } catch {
       // ignore
