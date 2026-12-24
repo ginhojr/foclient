@@ -186,6 +186,7 @@ model Tenant {
   benefitCoupons           BenefitCoupon[]
   referralEvents           ReferralProgramEvent[]
   agentTasks               AgentTask[]
+  whatsappAuthKeys         WhatsAppAuthKey[]
 
   @@map("tenants")
 }
@@ -229,6 +230,21 @@ model WhatsAppInstance {
   @@unique([tenantId, name])
   @@index([tenantId])
   @@map("whatsapp_instances")
+}
+
+model WhatsAppAuthKey {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  keyId          String   @map("key_id")
+  encryptedValue String   @map("encrypted_value") @db.Text
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, keyId])
+  @@index([tenantId])
+  @@map("whatsapp_auth_keys")
 }
 
 model Contact {

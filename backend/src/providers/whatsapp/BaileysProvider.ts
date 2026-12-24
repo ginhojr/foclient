@@ -5,7 +5,6 @@ import makeWASocket, {
   DisconnectReason,
   downloadMediaMessage,
   fetchLatestWaWebVersion,
-  useMultiFileAuthState,
   WASocket,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
@@ -29,6 +28,13 @@ import {
   SendMessageResult,
   WhatsAppStatusInfo,
 } from './IWhatsAppProvider';
+import {
+  clearPersistedPrismaAuth,
+  hasPersistedPrismaAuth,
+  listPersistedPrismaAuthTenants,
+  migrateLocalSessionDirToPrismaIfNeeded,
+  usePrismaAuthState,
+} from './prismaAuthState';
 
 interface TenantSessionRuntime {
   sock: WASocket | null;
@@ -85,22 +91,42 @@ export class BaileysProvider implements IWhatsAppProvider {
 
   /**
    * Automatically restores all persisted Multi-Device sessions on server startup
-   * so restarting Node.js or the machine never requires re-scanning the QR Code.
+   * from Neon PostgreSQL (and migrates any legacy local `.wa_sessions` folder)
+   * so restarting Node.js or redeploying containers never requires re-scanning QR Code.
    */
   public async restorePersistedSessions(): Promise<void> {
     if (process.env.DISABLE_WA_AUTORECONNECT === 'true') return;
+
+    const tenantIds = new Set<string>();
+
+    try {
+      const dbTenants = await listPersistedPrismaAuthTenants();
+      for (const id of dbTenants) {
+        tenantIds.add(id);
+      }
+    } catch (err) {
+      console.warn('[BaileysProvider] Failed to list PostgreSQL WhatsApp sessions:', err);
+    }
+
+    // Legacy local disk check (migrates smoothly to PostgreSQL on first connect)
     const baseDir = path.resolve(process.cwd(), env.WHATSAPP_SESSIONS_DIR);
-    if (!fs.existsSync(baseDir)) return;
+    if (fs.existsSync(baseDir)) {
+      const entries = fs.readdirSync(baseDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const tenantId = entry.name;
+        if (!/^[0-9a-f-]{36}$/i.test(tenantId)) continue;
+        const credsFile = path.join(baseDir, tenantId, 'creds.json');
+        if (fs.existsSync(credsFile)) {
+          tenantIds.add(tenantId);
+        }
+      }
+    }
 
-    const entries = fs.readdirSync(baseDir, { withFileTypes: true });
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const tenantId = entry.name;
-      if (!/^[0-9a-f-]{36}$/i.test(tenantId)) continue;
-      const credsFile = path.join(baseDir, tenantId, 'creds.json');
-      if (!fs.existsSync(credsFile)) continue;
-
-      console.log(`[BaileysProvider] Auto-restoring persisted WhatsApp session for tenant ${tenantId}...`);
+    for (const tenantId of tenantIds) {
+      console.log(
+        `[BaileysProvider] Auto-restoring persisted PostgreSQL WhatsApp session for tenant ${tenantId}...`
+      );
       this.connect(tenantId).catch((err) =>
         console.warn(`[BaileysProvider] Auto-restore failed for ${tenantId}:`, err?.message || err)
       );
@@ -231,10 +257,10 @@ export class BaileysProvider implements IWhatsAppProvider {
     });
 
     const sessionDir = this.getSessionDir(tenantId);
-    fs.mkdirSync(sessionDir, { recursive: true });
-    rt.hadCredsBeforeConnect = fs.existsSync(path.join(sessionDir, 'creds.json'));
+    await migrateLocalSessionDirToPrismaIfNeeded(tenantId, sessionDir);
 
-    const { state, saveCreds } = await useMultiFileAuthState(sessionDir);
+    const { state, saveCreds, hadExistingCreds } = await usePrismaAuthState(tenantId);
+    rt.hadCredsBeforeConnect = hadExistingCreds;
     const version = await resolveLiveWaVersion();
 
     const sock = makeWASocket({
@@ -326,6 +352,11 @@ export class BaileysProvider implements IWhatsAppProvider {
           rt.phoneNumber = null;
           rt.status = 'DISCONNECTED';
           rt.reconnectAttempts = 0;
+          try {
+            await clearPersistedPrismaAuth(tenantId);
+          } catch (err) {
+            console.warn('[BaileysProvider] Failed to clear PostgreSQL auth state:', err);
+          }
           try {
             fs.rmSync(sessionDir, { recursive: true, force: true });
           } catch {
@@ -824,6 +855,12 @@ export class BaileysProvider implements IWhatsAppProvider {
     }
 
     try {
+      await clearPersistedPrismaAuth(tenantId);
+    } catch (err) {
+      console.warn('[BaileysProvider] Failed clearing PostgreSQL auth on disconnect:', err);
+    }
+
+    try {
       fs.rmSync(sessionDir, { recursive: true, force: true });
     } catch {
       // ignore
@@ -988,9 +1025,11 @@ export class BaileysProvider implements IWhatsAppProvider {
       };
     }
 
-    // Auto-restore persisted session if credentials exist on disk and server restarted
+    // Auto-restore persisted session if credentials exist in Neon PostgreSQL (or legacy disk) after restart
     const credsFile = path.join(this.getSessionDir(tenantId), 'creds.json');
-    if (fs.existsSync(credsFile) && (!rt || !rt.sock)) {
+    const hasPersisted =
+      (await hasPersistedPrismaAuth(tenantId)) || fs.existsSync(credsFile);
+    if (hasPersisted && (!rt || !rt.sock)) {
       this.connect(tenantId).catch((err) =>
         console.error('[BaileysProvider] Background session restore error:', err)
       );
