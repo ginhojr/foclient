@@ -10,9 +10,12 @@ import {
   sanitizeAndValidateAIReply,
 } from './ai-policy-guard.service';
 import { FlowEdge, FlowNode } from './campaign-templates.service';
+import { sendCampaignEmail } from './email.service';
 import { generateWithConfiguredLLM } from './llm-provider.service';
 import { buildPixCopyPasteCode } from './pix.service';
+import { assignConversationRoundRobin } from './queue-routing.service';
 import { createOrGetReferralLink, generateBenefitCoupon } from './referral.service';
+import { formatPhoneDisplay, normalizePhoneDigits } from './serializer.service';
 
 export const AUTOMATION_TRIGGER_TYPES = [
   'LEAD_CREATED',
@@ -270,6 +273,10 @@ export async function simulateFlowDryRun(params: {
       const actionType = current.config?.actionType || 'SEND_WHATSAPP_TEXT';
       if (actionType === 'SEND_WHATSAPP_TEXT' || actionType === 'SEND_WHATSAPP_MEDIA') {
         preview = renderMessageVariables(current.config?.message || '', vars);
+      } else if (actionType === 'SEND_EMAIL') {
+        const subj = renderMessageVariables(current.config?.subject || `Comunicado — ${vars.empresa}`, vars);
+        const body = renderMessageVariables(current.config?.message || '', vars);
+        preview = `[E-MAIL] Assunto: "${subj}" → ${contact.email || '(sem e-mail)'} | ${body.slice(0, 120)}`;
       } else if (actionType === 'GENERATE_COUPON') {
         preview = `Geraria cupom (${current.config?.type || 'PERCENT_DISCOUNT'}: ${current.config?.value ?? 10}) — código simulado: ${vars.codigo_cupom}`;
       } else if (actionType === 'GENERATE_REFERRAL_LINK') {
@@ -398,7 +405,10 @@ export async function emitAutomationEvent(params: {
   }
 }
 
-export async function executeAutomationRun(runId: string) {
+export async function executeAutomationRun(
+  runId: string,
+  options?: { skipDelay?: boolean; allowDraftTest?: boolean }
+) {
   const run = await prisma.automationRun.findUnique({
     where: { id: runId },
     include: {
@@ -409,7 +419,7 @@ export async function executeAutomationRun(runId: string) {
     },
   });
   if (!run || run.status === 'CANCELLED' || run.status === 'COMPLETED') return;
-  if (run.campaign && run.campaign.status !== 'ACTIVE') {
+  if (run.campaign && run.campaign.status !== 'ACTIVE' && !options?.allowDraftTest) {
     await prisma.automationRun.update({ where: { id: run.id }, data: { status: 'CANCELLED' } });
     return;
   }
@@ -443,9 +453,9 @@ export async function executeAutomationRun(runId: string) {
       let outputSummary: Record<string, unknown> = {};
 
       if (currentNode.type === 'DELAY') {
-        // Only pause if we haven't already waited for this node
-        if (context.__resumedNodeId !== currentNode.id) {
-          const delayMs = computeDelayMs(currentNode.config?.amount ?? 1, currentNode.config?.unit || 'hours');
+        const delayMs = computeDelayMs(currentNode.config?.amount ?? 0, currentNode.config?.unit || 'hours');
+        // Only pause if delay > 0, not skipped by immediate execution, and not already resumed
+        if (delayMs > 0 && !options?.skipDelay && context.__resumedNodeId !== currentNode.id) {
           const nextRunAt = new Date(Date.now() + delayMs);
           await prisma.automationRunLog.create({
             data: {
@@ -471,7 +481,7 @@ export async function executeAutomationRun(runId: string) {
           return;
         }
         delete context.__resumedNodeId;
-        outputSummary = { resumed: true };
+        outputSummary = { resumed: true, skippedImmediate: delayMs === 0 || Boolean(options?.skipDelay) };
       } else if (currentNode.type === 'CONDITION') {
         const passed = evaluateConditionGroup(currentNode.config as ConditionGroup, freshContact, context);
         nextBranch = passed ? 'true' : 'false';
@@ -569,6 +579,47 @@ export async function executeAutomationRun(runId: string) {
   }
 }
 
+async function recordOutboundCampaignMessage(params: {
+  tenantId: string;
+  contactId: string;
+  senderName: string;
+  content: string;
+  externalId?: string | null;
+}) {
+  let conv = await prisma.conversation.findFirst({
+    where: { tenantId: params.tenantId, contactId: params.contactId },
+    orderBy: { lastMessageAt: 'desc' },
+  });
+  if (!conv) {
+    conv = await prisma.conversation.create({
+      data: {
+        tenantId: params.tenantId,
+        contactId: params.contactId,
+        status: 'BOT',
+        channel: 'WhatsApp Oficial',
+        unreadCount: 0,
+        lastMessageAt: new Date(),
+      },
+    });
+  } else {
+    await prisma.conversation.update({
+      where: { id: conv.id },
+      data: { lastMessageAt: new Date() },
+    });
+  }
+
+  await prisma.message.create({
+    data: {
+      tenantId: params.tenantId,
+      conversationId: conv.id,
+      senderType: 'AGENT',
+      senderName: params.senderName,
+      content: params.content,
+      externalId: params.externalId ?? null,
+    },
+  });
+}
+
 async function executeActionNode(params: {
   run: any;
   contact: any;
@@ -594,20 +645,96 @@ async function executeActionNode(params: {
   switch (actionType) {
     case 'SEND_WHATSAPP_TEXT': {
       const text = renderMessageVariables(node.config?.message || '', vars);
+      if (!text.trim()) {
+        return { status: 'SKIPPED', output: { reason: 'Mensagem vazia' } };
+      }
       const sent = await whatsAppManager.sendText(run.tenantId, contact.phone, text);
-      return { status: 'SUCCESS', output: { deliveredVia: sent.deliveredVia, preview: text.slice(0, 120) } };
+      const isReal =
+        sent.deliveredVia === 'baileys-whatsapp-real' || sent.deliveredVia === 'meta-cloud-api';
+      await recordOutboundCampaignMessage({
+        tenantId: run.tenantId,
+        contactId: contact.id,
+        senderName: `Campanha · ${run.campaign?.name || run.flow.name}`,
+        content: text,
+        externalId: sent.externalId,
+      });
+      return {
+        status: 'SUCCESS',
+        output: {
+          channel: 'WHATSAPP',
+          deliveryState: isReal ? 'DELIVERED_PROVIDER' : 'LOCAL_ONLY_DISCONNECTED',
+          deliveredVia: sent.deliveredVia,
+          externalId: sent.externalId ?? null,
+          toPhone: formatPhoneDisplay(normalizePhoneDigits(contact.phone) || contact.phone),
+          preview: text.slice(0, 140),
+        },
+      };
     }
 
     case 'SEND_WHATSAPP_MEDIA': {
       const caption = renderMessageVariables(node.config?.message || '', vars);
       const mediaUrl = String(node.config?.mediaUrl || '').trim();
       const mediaType = (node.config?.mediaType || 'image') as 'image' | 'video' | 'document' | 'audio';
-      if (mediaUrl) {
-        const sent = await whatsAppManager.sendMedia(run.tenantId, contact.phone, mediaUrl, caption, mediaType);
-        return { status: 'SUCCESS', output: { deliveredVia: sent.deliveredVia, mediaType } };
+      const sent = mediaUrl
+        ? await whatsAppManager.sendMedia(run.tenantId, contact.phone, mediaUrl, caption, mediaType)
+        : await whatsAppManager.sendText(run.tenantId, contact.phone, caption);
+      const isReal =
+        sent.deliveredVia === 'baileys-whatsapp-real' || sent.deliveredVia === 'meta-cloud-api';
+      await recordOutboundCampaignMessage({
+        tenantId: run.tenantId,
+        contactId: contact.id,
+        senderName: `Campanha · ${run.campaign?.name || run.flow.name}`,
+        content: mediaUrl ? `[${mediaType.toUpperCase()}: ${mediaUrl}]\n${caption}` : caption,
+        externalId: sent.externalId,
+      });
+      return {
+        status: 'SUCCESS',
+        output: {
+          channel: 'WHATSAPP',
+          deliveryState: isReal ? 'DELIVERED_PROVIDER' : 'LOCAL_ONLY_DISCONNECTED',
+          deliveredVia: sent.deliveredVia,
+          externalId: sent.externalId ?? null,
+          mediaType: mediaUrl ? mediaType : 'text-fallback',
+          preview: caption.slice(0, 140),
+        },
+      };
+    }
+
+    case 'SEND_EMAIL': {
+      const subject = renderMessageVariables(
+        node.config?.subject || `Novidade de ${run.tenant.name}`,
+        vars
+      );
+      const text = renderMessageVariables(node.config?.message || '', vars);
+      if (!contact.email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(contact.email).trim())) {
+        return {
+          status: 'SKIPPED',
+          output: {
+            channel: 'EMAIL',
+            deliveryState: 'SKIPPED_NO_EMAIL',
+            reason: 'Contato sem endereço de e-mail válido.',
+          },
+        };
       }
-      const sent = await whatsAppManager.sendText(run.tenantId, contact.phone, caption);
-      return { status: 'SUCCESS', output: { deliveredVia: sent.deliveredVia, fallbackText: true } };
+      const res = await sendCampaignEmail({
+        to: contact.email,
+        contactName: contact.name,
+        companyName: run.tenant.name,
+        subject,
+        text,
+      });
+      return {
+        status: 'SUCCESS',
+        output: {
+          channel: 'EMAIL',
+          deliveryState: res.deliveryMode === 'resend' ? 'SENT_RESEND' : 'SANDBOX_NO_PROVIDER',
+          deliveryMode: res.deliveryMode,
+          sentReal: res.sent,
+          to: contact.email,
+          subject,
+          message: res.message,
+        },
+      };
     }
 
     case 'ADD_REMOVE_TAG': {
@@ -712,12 +839,38 @@ async function executeActionNode(params: {
     }
 
     case 'HANDOFF_HUMAN': {
-      await prisma.conversation.updateMany({
-        where: { tenantId: run.tenantId, contactId: contact.id, status: 'BOT' },
-        data: { status: 'OPEN' },
+      let conv = await prisma.conversation.findFirst({
+        where: { tenantId: run.tenantId, contactId: contact.id },
+        orderBy: { lastMessageAt: 'desc' },
       });
-      emitToTenant(run.tenantId, 'conversation:handoff', { contactId: contact.id });
-      return { status: 'SUCCESS', output: { handoff: true } };
+      if (!conv) {
+        conv = await prisma.conversation.create({
+          data: {
+            tenantId: run.tenantId,
+            contactId: contact.id,
+            status: 'OPEN',
+            channel: 'WhatsApp Oficial',
+            lastMessageAt: new Date(),
+          },
+        });
+      }
+      const rr = await assignConversationRoundRobin({
+        tenantId: run.tenantId,
+        conversationId: conv.id,
+      });
+      emitToTenant(run.tenantId, 'conversation:handoff', {
+        contactId: contact.id,
+        conversationId: conv.id,
+        assignedUserId: rr.assignedUser?.id ?? null,
+      });
+      return {
+        status: 'SUCCESS',
+        output: {
+          handoff: true,
+          assignedUserName: rr.assignedUser?.name ?? null,
+          queuedPending: !rr.assignedUser,
+        },
+      };
     }
 
     case 'NOTIFY_MANAGER': {
@@ -765,6 +918,358 @@ export async function cancelPendingRunsForCampaign(tenantId: string, campaignId:
   return res.count;
 }
 
+export interface AudienceSegmentSpec {
+  tags?: string[];
+  excludeTags?: string[];
+  stages?: string[];
+  contactIds?: string[];
+  requireMarketingOptIn?: boolean;
+  channel?: 'WHATSAPP' | 'EMAIL' | 'BOTH';
+}
+
+export async function resolveCampaignAudience(params: {
+  tenantId: string;
+  audienceSegment?: AudienceSegmentSpec | Record<string, any> | null;
+  category?: string;
+  explicitContactIds?: string[];
+}) {
+  const seg = (params.audienceSegment || {}) as AudienceSegmentSpec;
+  const isTransactional = params.category === 'REMINDER' || params.category === 'POST_SALE';
+  const requireOptIn =
+    seg.requireMarketingOptIn !== undefined ? Boolean(seg.requireMarketingOptIn) : !isTransactional;
+  const channel = seg.channel || 'WHATSAPP';
+
+  const filterIds =
+    params.explicitContactIds && params.explicitContactIds.length > 0
+      ? params.explicitContactIds
+      : Array.isArray(seg.contactIds) && seg.contactIds.length > 0
+        ? seg.contactIds
+        : null;
+
+  const includeTags = Array.isArray(seg.tags)
+    ? seg.tags.map((t) => String(t).trim().toLowerCase()).filter(Boolean)
+    : [];
+  const excludeTags = Array.isArray(seg.excludeTags)
+    ? seg.excludeTags.map((t) => String(t).trim().toLowerCase()).filter(Boolean)
+    : [];
+  const stages = Array.isArray(seg.stages)
+    ? seg.stages.map((s) => String(s).trim()).filter(Boolean)
+    : [];
+
+  const allContacts = await prisma.contact.findMany({
+    where: { tenantId: params.tenantId },
+    orderBy: { createdAt: 'desc' },
+    take: 500,
+  });
+
+  const eligible: typeof allContacts = [];
+  const excluded: Array<{ id: string; name: string; phone: string; email: string; reason: string }> = [];
+
+  for (const c of allContacts) {
+    if (filterIds && !filterIds.includes(c.id)) {
+      excluded.push({
+        id: c.id,
+        name: c.name,
+        phone: c.phone,
+        email: c.email,
+        reason: 'Não incluído na seleção manual de contatos',
+      });
+      continue;
+    }
+    if (!c.lgpdConsent || c.lgpdStatus !== 'ativo') {
+      excluded.push({
+        id: c.id,
+        name: c.name,
+        phone: c.phone,
+        email: c.email,
+        reason: `Bloqueado LGPD (${c.lgpdStatus})`,
+      });
+      continue;
+    }
+    if (requireOptIn && !c.marketingOptIn) {
+      excluded.push({
+        id: c.id,
+        name: c.name,
+        phone: c.phone,
+        email: c.email,
+        reason: 'Sem opt-in promocional',
+      });
+      continue;
+    }
+    const cTags = (Array.isArray(c.tags) ? c.tags : []).map((t) => String(t).toLowerCase());
+    if (includeTags.length > 0 && !includeTags.some((t) => cTags.includes(t))) {
+      excluded.push({
+        id: c.id,
+        name: c.name,
+        phone: c.phone,
+        email: c.email,
+        reason: 'Não possui etiqueta da segmentação',
+      });
+      continue;
+    }
+    if (excludeTags.length > 0 && excludeTags.some((t) => cTags.includes(t))) {
+      excluded.push({
+        id: c.id,
+        name: c.name,
+        phone: c.phone,
+        email: c.email,
+        reason: 'Possui etiqueta excluída',
+      });
+      continue;
+    }
+    if (stages.length > 0 && !stages.includes(c.stage)) {
+      excluded.push({
+        id: c.id,
+        name: c.name,
+        phone: c.phone,
+        email: c.email,
+        reason: `Etapa atual (${c.stage}) fora do filtro`,
+      });
+      continue;
+    }
+    const hasPhone = normalizePhoneDigits(c.phone).length >= 8;
+    const hasEmail = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(c.email || '').trim());
+    if (channel === 'WHATSAPP' && !hasPhone) {
+      excluded.push({
+        id: c.id,
+        name: c.name,
+        phone: c.phone,
+        email: c.email,
+        reason: 'Sem número de WhatsApp válido',
+      });
+      continue;
+    }
+    if (channel === 'EMAIL' && !hasEmail) {
+      excluded.push({
+        id: c.id,
+        name: c.name,
+        phone: c.phone,
+        email: c.email,
+        reason: 'Sem endereço de e-mail válido',
+      });
+      continue;
+    }
+    if (channel === 'BOTH' && !hasPhone && !hasEmail) {
+      excluded.push({
+        id: c.id,
+        name: c.name,
+        phone: c.phone,
+        email: c.email,
+        reason: 'Sem WhatsApp nem e-mail válido',
+      });
+      continue;
+    }
+    eligible.push(c);
+  }
+
+  return {
+    totalScanned: allContacts.length,
+    eligible,
+    excluded,
+  };
+}
+
+export async function executeCampaignControlled(params: {
+  tenantId: string;
+  campaignId: string;
+  contactIds?: string[];
+  dryRun?: boolean;
+  skipDelay?: boolean;
+  batchKey?: string;
+  actorUserId?: string | null;
+}) {
+  const campaign = await prisma.campaign.findFirst({
+    where: { id: params.campaignId, tenantId: params.tenantId },
+    include: { flows: { orderBy: { version: 'desc' }, take: 1 } },
+  });
+  if (!campaign) {
+    throw new Error('Campanha não encontrada nesta empresa.');
+  }
+  const flow = campaign.flows[0];
+  if (!flow) {
+    throw new Error('Campanha não possui fluxo de automação configurado.');
+  }
+
+  const audience = await resolveCampaignAudience({
+    tenantId: params.tenantId,
+    audienceSegment: (campaign.audienceSegment as any) || {},
+    category: campaign.category,
+    explicitContactIds: params.contactIds,
+  });
+
+  const nodes = (Array.isArray(flow.nodes) ? flow.nodes : []) as unknown as FlowNode[];
+  const edges = (Array.isArray(flow.edges) ? flow.edges : []) as unknown as FlowEdge[];
+
+  if (params.dryRun) {
+    const previews = [];
+    for (const c of audience.eligible.slice(0, 10)) {
+      const sim = await simulateFlowDryRun({
+        tenantId: params.tenantId,
+        nodes,
+        edges,
+        contactId: c.id,
+      });
+      previews.push({ contactId: c.id, contactName: c.name, phone: c.phone, email: c.email, ...sim });
+    }
+    return {
+      dryRun: true,
+      campaignId: campaign.id,
+      campaignName: campaign.name,
+      eligibleCount: audience.eligible.length,
+      excludedCount: audience.excluded.length,
+      excludedSample: audience.excluded.slice(0, 20),
+      previews,
+    };
+  }
+
+  const startNode = nodes.find((n) => n.type === 'TRIGGER') || nodes[0];
+  if (!startNode) {
+    throw new Error('Fluxo da campanha sem bloco inicial.');
+  }
+
+  const batchKey = params.batchKey || `exec:${Date.now()}`;
+  const isExplicitTest = Boolean(params.contactIds && params.contactIds.length > 0);
+  const summary = {
+    dryRun: false,
+    campaignId: campaign.id,
+    campaignName: campaign.name,
+    eligibleCount: audience.eligible.length,
+    excludedCount: audience.excluded.length,
+    runsCreated: 0,
+    completed: 0,
+    waitingDelay: 0,
+    failed: 0,
+    skippedDedupeOrCap: 0,
+    whatsappDeliveredProvider: 0,
+    whatsappLocalOnly: 0,
+    emailSentReal: 0,
+    emailSandbox: 0,
+    runIds: [] as string[],
+    details: [] as Array<{
+      contactId: string;
+      contactName: string;
+      runId?: string;
+      status: string;
+      deliveries: Array<Record<string, unknown>>;
+      errorMessage?: string | null;
+    }>,
+  };
+
+  for (const contact of audience.eligible) {
+    // Frequency cap enforcement
+    const cap = campaign.frequencyCapPerContact ?? 1;
+    const windowHours = campaign.frequencyWindowHours ?? 24;
+    if (cap > 0) {
+      const since = new Date(Date.now() - windowHours * 3600000);
+      const recentCount = await prisma.automationRun.count({
+        where: {
+          tenantId: params.tenantId,
+          flowId: flow.id,
+          contactId: contact.id,
+          startedAt: { gte: since },
+          status: { not: 'CANCELLED' },
+        },
+      });
+      if (recentCount >= cap) {
+        summary.skippedDedupeOrCap++;
+        summary.details.push({
+          contactId: contact.id,
+          contactName: contact.name,
+          status: 'SKIPPED_FREQUENCY_CAP',
+          deliveries: [],
+        });
+        continue;
+      }
+    }
+
+    const dedupeKey = `${params.tenantId}:${flow.id}:${contact.id}:${batchKey}`;
+    const exists = await prisma.automationRun.findUnique({ where: { dedupeKey } });
+    if (exists) {
+      summary.skippedDedupeOrCap++;
+      summary.details.push({
+        contactId: contact.id,
+        contactName: contact.name,
+        status: 'SKIPPED_DUPLICATE',
+        deliveries: [],
+      });
+      continue;
+    }
+
+    const run = await prisma.automationRun.create({
+      data: {
+        tenantId: params.tenantId,
+        campaignId: campaign.id,
+        flowId: flow.id,
+        flowVersion: flow.version,
+        contactId: contact.id,
+        status: 'RUNNING',
+        currentNodeId: startNode.id,
+        dedupeKey,
+        context: { batchKey, controlledExecution: true } as any,
+      },
+    });
+    summary.runsCreated++;
+    summary.runIds.push(run.id);
+
+    await executeAutomationRun(run.id, {
+      skipDelay: Boolean(params.skipDelay),
+      allowDraftTest: isExplicitTest || campaign.status === 'ACTIVE' || campaign.status === 'SCHEDULED',
+    });
+
+    const finished = await prisma.automationRun.findUnique({
+      where: { id: run.id },
+      include: { logs: { orderBy: { createdAt: 'asc' } } },
+    });
+
+    const deliveries: Array<Record<string, unknown>> = [];
+    if (finished) {
+      if (finished.status === 'COMPLETED') summary.completed++;
+      else if (finished.status === 'WAITING') summary.waitingDelay++;
+      else if (finished.status === 'FAILED') summary.failed++;
+
+      for (const lg of finished.logs) {
+        const out = (lg.outputSummary || {}) as Record<string, any>;
+        if (out.deliveryState === 'DELIVERED_PROVIDER') summary.whatsappDeliveredProvider++;
+        else if (out.deliveryState === 'LOCAL_ONLY_DISCONNECTED') summary.whatsappLocalOnly++;
+        else if (out.deliveryState === 'SENT_RESEND') summary.emailSentReal++;
+        else if (out.deliveryState === 'SANDBOX_NO_PROVIDER') summary.emailSandbox++;
+        if (out.channel || out.deliveryState) {
+          deliveries.push(out);
+        }
+      }
+
+      summary.details.push({
+        contactId: contact.id,
+        contactName: contact.name,
+        runId: finished.id,
+        status: finished.status,
+        deliveries,
+        errorMessage: finished.errorMessage,
+      });
+    }
+  }
+
+  await recordAuditLog({
+    tenantId: params.tenantId,
+    userId: params.actorUserId ?? null,
+    action: 'CAMPAIGN_EXECUTED_CONTROLLED',
+    entity: 'Campaign',
+    entityId: campaign.id,
+    metadata: {
+      batchKey,
+      eligibleCount: summary.eligibleCount,
+      runsCreated: summary.runsCreated,
+      whatsappDeliveredProvider: summary.whatsappDeliveredProvider,
+      emailSentReal: summary.emailSentReal,
+      emailSandbox: summary.emailSandbox,
+      failed: summary.failed,
+    },
+  });
+
+  emitToTenant(params.tenantId, 'campaign:updated', { campaignId: campaign.id, executed: true });
+  return summary;
+}
+
 /**
  * Resumes WAITING runs whose timer has expired + processes scheduled campaigns.
  */
@@ -781,25 +1286,24 @@ export async function processDueAutomationRuns() {
     await executeAutomationRun(r.id);
   }
 
-  // 2. Activate scheduled campaigns whose scheduledAt <= now
+  // 2. Activate scheduled campaigns whose scheduledAt <= now (scoped ONLY to each campaign + its audienceSegment!)
   const dueCampaigns = await prisma.campaign.findMany({
     where: { status: 'SCHEDULED', scheduledAt: { lte: now } },
-    include: { flows: { where: { isActive: true } } },
+    include: { flows: { orderBy: { version: 'desc' }, take: 1 } },
   });
   for (const camp of dueCampaigns) {
     await prisma.campaign.update({ where: { id: camp.id }, data: { status: 'ACTIVE' } });
-    const eligibleContacts = await prisma.contact.findMany({
-      where: { tenantId: camp.tenantId, lgpdConsent: true, lgpdStatus: 'ativo', marketingOptIn: true },
-      take: 200,
-    });
-    for (const c of eligibleContacts) {
-      await emitAutomationEvent({
-        tenantId: camp.tenantId,
-        triggerType: 'SCHEDULED_DATETIME',
-        contactId: c.id,
-        eventId: `sched:${camp.id}`,
+    if (camp.flows[0]) {
+      await prisma.automationFlow.update({
+        where: { id: camp.flows[0].id },
+        data: { isActive: true, publishedAt: now },
       });
     }
+    await executeCampaignControlled({
+      tenantId: camp.tenantId,
+      campaignId: camp.id,
+      batchKey: `sched:${camp.id}:${camp.scheduledAt?.toISOString().slice(0, 16) || 'now'}`,
+    });
   }
 }
 

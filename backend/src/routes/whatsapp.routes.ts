@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { recordAuditLog } from '../lib/audit';
 import { encryptSecret } from '../lib/crypto';
 import { prisma } from '../lib/prisma';
-import { authenticate } from '../middlewares/auth';
+import { authenticate, requireRoles } from '../middlewares/auth';
 import { whatsAppManager } from '../providers/whatsapp/WhatsAppManager';
 import {
   formatPhoneDisplay,
@@ -42,7 +42,7 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
   app.post(
     '/api/whatsapp/connect',
     {
-      preHandler: [authenticate],
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
       schema: {
         tags: ['WhatsApp'],
         summary: 'Inicia sessão WhatsApp Multi-Device para o tenant e gera QR Code em tempo real',
@@ -68,7 +68,7 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
   app.post(
     '/api/whatsapp/disconnect',
     {
-      preHandler: [authenticate],
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
       schema: {
         tags: ['WhatsApp'],
         summary: 'Desconecta e encerra a sessão WhatsApp do tenant ativo',
@@ -182,7 +182,7 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
   app.patch(
     '/api/whatsapp/provider',
     {
-      preHandler: [authenticate],
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
       schema: {
         tags: ['WhatsApp'],
         summary: 'Alterna Strategy Provider (BAILEYS <-> META_CLOUD_API) com criptografia AES-256',

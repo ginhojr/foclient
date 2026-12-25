@@ -94,6 +94,7 @@ const TRIGGER_OPTIONS = [
 const ACTION_OPTIONS = [
   { value: 'SEND_WHATSAPP_TEXT', label: 'Enviar mensagem WhatsApp' },
   { value: 'SEND_WHATSAPP_MEDIA', label: 'Enviar imagem/banner/vídeo/doc' },
+  { value: 'SEND_EMAIL', label: 'Enviar e-mail (Resend / Sandbox)' },
   { value: 'GENERATE_REFERRAL_LINK', label: 'Gerar link de indicação' },
   { value: 'GENERATE_COUPON', label: 'Gerar cupom ou benefício' },
   { value: 'ADD_REMOVE_TAG', label: 'Adicionar/remover etiqueta' },
@@ -316,6 +317,10 @@ export function VisualFlowBuilder({
       )}
 
       {/* Main Canvas + Inspector */}
+      <div className="xl:hidden text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between px-1">
+        <span>Arraste horizontalmente o quadro abaixo para ver e editar todos os blocos.</span>
+        <span className="font-semibold text-indigo-600 dark:text-indigo-400">{nodes.length} blocos</span>
+      </div>
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         <div
           ref={canvasRef}
@@ -326,7 +331,7 @@ export function VisualFlowBuilder({
           onMouseLeave={() => {
             dragRef.current = null;
           }}
-          className="xl:col-span-8 relative h-[470px] overflow-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] dark:bg-[radial-gradient(#334155_1px,transparent_1px)] [background-size:18px_18px] bg-slate-50/70 dark:bg-slate-950"
+          className="xl:col-span-8 relative h-[380px] sm:h-[470px] w-full max-w-full overflow-x-auto overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] dark:bg-[radial-gradient(#334155_1px,transparent_1px)] [background-size:18px_18px] bg-slate-50/70 dark:bg-slate-950"
         >
           <div className="relative min-w-[1550px] min-h-[440px]">
             {/* SVG Edges */}
@@ -559,6 +564,33 @@ export function VisualFlowBuilder({
                       ))}
                     </select>
                   </div>
+
+                  {selectedNode.config?.actionType === 'SEND_EMAIL' && (
+                    <>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                          Assunto do E-mail
+                        </label>
+                        <input
+                          value={selectedNode.config?.subject || ''}
+                          onChange={(e) => updateSelectedConfig({ subject: e.target.value })}
+                          placeholder="Ex.: Novidade especial de {{empresa}} para {{nome}}"
+                          className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                          Corpo do E-mail (variáveis: {'{{nome}}'}, {'{{empresa}}'}, {'{{codigo_cupom}}'})
+                        </label>
+                        <textarea
+                          rows={4}
+                          value={selectedNode.config?.message || ''}
+                          onChange={(e) => updateSelectedConfig({ message: e.target.value })}
+                          className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+                    </>
+                  )}
 
                   {(selectedNode.config?.actionType === 'SEND_WHATSAPP_TEXT' ||
                     selectedNode.config?.actionType === 'SEND_WHATSAPP_MEDIA') && (

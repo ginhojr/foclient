@@ -10,7 +10,14 @@ import {
   saveOnboardingDraft,
 } from '../services/onboarding.service';
 
-const businessNicheEnum = z.enum(['ODONTOLOGIA', 'ESTETICA', 'OTICA', 'MECANICA']);
+const businessNicheEnum = z.enum([
+  'ODONTOLOGIA',
+  'ESTETICA',
+  'OTICA',
+  'MECANICA',
+  'IMOBILIARIA',
+  'OUTROS',
+]);
 
 const dayHoursSchema = z.object({
   enabled: z.boolean(),

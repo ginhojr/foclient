@@ -3,6 +3,7 @@ import {
   AIAgentConfig,
   AppNotification,
   AuthUser,
+  BusinessNiche,
   Contact,
   CrmStage,
   KnowledgeSource,
@@ -39,7 +40,7 @@ interface FoclientContextValue {
   login: (email: string, password: string) => Promise<void>;
   registerTenant: (payload: {
     companyName: string;
-    businessNiche: 'ODONTOLOGIA' | 'ESTETICA' | 'OTICA' | 'MECANICA';
+    businessNiche: BusinessNiche;
     segment?: string;
     name: string;
     whatsappNumber?: string;
@@ -250,8 +251,8 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
     (async () => {
       try {
         const meRes = await api.me();
-        setUser(meRes.user);
         await loadWorkspaceFromBackend(meRes.user.tenantId);
+        setUser(meRes.user);
       } catch {
         clearAuthTokens();
         setUser(null);
@@ -454,9 +455,9 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await api.login(email, password);
       setAuthTokens(res.accessToken, res.refreshToken, res.user.tenantId);
-      setUser(res.user);
       await loadWorkspaceFromBackend(res.user.tenantId);
       setActiveScreen('dashboard');
+      setUser(res.user);
       showToast(`Bem-vindo(a), ${res.user.name}!`);
     } finally {
       setAuthLoading(false);
@@ -465,7 +466,7 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
 
   const registerTenant = async (payload: {
     companyName: string;
-    businessNiche: 'ODONTOLOGIA' | 'ESTETICA' | 'OTICA' | 'MECANICA';
+    businessNiche: BusinessNiche;
     segment?: string;
     name: string;
     whatsappNumber?: string;
@@ -484,9 +485,9 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
         return res;
       }
       setAuthTokens(res.accessToken, res.refreshToken, res.user.tenantId);
-      setUser(res.user);
       await loadWorkspaceFromBackend(res.user.tenantId);
       setActiveScreen('onboarding');
+      setUser(res.user);
       showToast(`Empresa "${payload.companyName}" criada! Vamos configurar sua empresa.`);
       return res;
     } finally {
@@ -499,9 +500,9 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await api.verifyEmail(email, code);
       setAuthTokens(res.accessToken, res.refreshToken, res.user.tenantId);
-      setUser(res.user);
       await loadWorkspaceFromBackend(res.user.tenantId);
       setActiveScreen('onboarding');
+      setUser(res.user);
       showToast('E-mail confirmado com sucesso! Bem-vindo(a) ao FOCLIENT.');
     } finally {
       setAuthLoading(false);
@@ -513,9 +514,9 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await api.acceptInvite(token, password);
       setAuthTokens(res.accessToken, res.refreshToken, res.user.tenantId);
-      setUser(res.user);
       await loadWorkspaceFromBackend(res.user.tenantId);
       setActiveScreen('dashboard');
+      setUser(res.user);
       showToast(`Conta ativada com sucesso! Bem-vindo(a), ${res.user.name}.`);
     } finally {
       setAuthLoading(false);

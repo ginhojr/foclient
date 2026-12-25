@@ -15,7 +15,13 @@ const DEFAULT_ODONTO_BUSINESS_HOURS: BusinessHoursMap = {
   '6': { enabled: true, open: '08:00', close: '13:00' },
 };
 
-export type BusinessNiche = 'ODONTOLOGIA' | 'ESTETICA' | 'OTICA' | 'MECANICA';
+export type BusinessNiche =
+  | 'ODONTOLOGIA'
+  | 'ESTETICA'
+  | 'OTICA'
+  | 'MECANICA'
+  | 'IMOBILIARIA'
+  | 'OUTROS';
 
 export interface SuggestedServiceTemplate {
   name: string;
@@ -310,6 +316,80 @@ export const MVP_NICHE_CATALOG: NicheCatalogItem[] = [
       warrantyDays: 90,
     },
   },
+  {
+    id: 'IMOBILIARIA',
+    label: 'Imobiliária',
+    shortLabel: 'Imobiliária',
+    description: 'Corretores, visitas guiadas, captação de imóveis, propostas e financiamento.',
+    agentRoleDefault: 'Consultora Digital Imobiliária',
+    defaultSpecialties: [
+      'Corretor Alto Padrão',
+      'Locação Residencial',
+      'Lançamentos & Plantão',
+      'Consultoria de Investimentos',
+      'Imóveis Comerciais',
+    ],
+    suggestedServices: [
+      {
+        name: 'Visita Guiada ao Imóvel',
+        category: 'Atendimento',
+        description: 'Visita presencial acompanhada por corretor especialista no imóvel escolhido.',
+        durationMinutes: 60,
+        bufferMinutes: 15,
+        price: 0,
+        requiresInPersonQuote: true,
+        color: '#4f46e5',
+      },
+      {
+        name: 'Reunião de Proposta / Financiamento',
+        category: 'Negociação',
+        description: 'Apresentação de condições comerciais, simulação de financiamento e proposta.',
+        durationMinutes: 45,
+        bufferMinutes: 15,
+        price: 0,
+        requiresInPersonQuote: true,
+        color: '#10b981',
+      },
+      {
+        name: 'Avaliação e Captação de Imóvel',
+        category: 'Captação',
+        description: 'Vistoria técnica e estudo de mercado para venda ou locação do imóvel.',
+        durationMinutes: 60,
+        bufferMinutes: 15,
+        price: 0,
+        requiresInPersonQuote: true,
+        color: '#0ea5e9',
+      },
+    ],
+    defaultBusinessHours: DEFAULT_ODONTO_BUSINESS_HOURS,
+    defaultNicheAnswers: {
+      propertyTypes: ['Apartamentos', 'Casas', 'Comercial', 'Lançamentos'],
+      operatesSales: true,
+      operatesRentals: true,
+    },
+  },
+  {
+    id: 'OUTROS',
+    label: 'Serviços Gerais / B2B',
+    shortLabel: 'Serviços',
+    description: 'Operações comerciais, consultorias, salões e empresas de atendimento sob medida.',
+    agentRoleDefault: 'Especialista Digital de Atendimento',
+    defaultSpecialties: ['Atendimento Comercial', 'Consultoria', 'Suporte Técnico', 'Vendas'],
+    suggestedServices: [
+      {
+        name: 'Atendimento / Diagnóstico Inicial',
+        category: 'Avaliação',
+        description: 'Conversa inicial para entender a necessidade do cliente e montar proposta.',
+        durationMinutes: 45,
+        bufferMinutes: 10,
+        price: 0,
+        requiresInPersonQuote: true,
+        color: '#4f46e5',
+      },
+    ],
+    defaultBusinessHours: DEFAULT_ODONTO_BUSINESS_HOURS,
+    defaultNicheAnswers: {},
+  },
 ];
 
 const DAY_LABELS_SHORT: Record<string, string> = {
@@ -341,6 +421,12 @@ export function resolveBusinessNiche(input?: string | null): BusinessNiche | nul
   }
   if (norm === 'mecanica' || norm.includes('mecan') || norm.includes('oficina') || norm.includes('auto')) {
     return 'MECANICA';
+  }
+  if (norm === 'imobiliaria' || norm.includes('imob') || norm.includes('imove') || norm.includes('corretor')) {
+    return 'IMOBILIARIA';
+  }
+  if (norm === 'outros' || norm.includes('servico') || norm.includes('comercial') || norm.includes('b2b')) {
+    return 'OUTROS';
   }
   return null;
 }

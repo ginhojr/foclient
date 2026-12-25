@@ -47,7 +47,9 @@ const loginSchema = z.object({
 
 const registerSchema = z.object({
   companyName: z.string().trim().min(2, 'Informe o nome da empresa.'),
-  businessNiche: z.enum(['ODONTOLOGIA', 'ESTETICA', 'OTICA', 'MECANICA']).optional(),
+  businessNiche: z
+    .enum(['ODONTOLOGIA', 'ESTETICA', 'OTICA', 'MECANICA', 'IMOBILIARIA', 'OUTROS'])
+    .optional(),
   segment: z.string().optional(),
   name: z.string().trim().min(2, 'Informe o nome do responsável.'),
   whatsappNumber: z.string().trim().optional().default(''),

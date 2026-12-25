@@ -3,7 +3,8 @@ import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { recordAuditLog } from '../lib/audit';
 import { prisma } from '../lib/prisma';
-import { authenticate } from '../middlewares/auth';
+import { authenticate, requireRoles } from '../middlewares/auth';
+import { emitAutomationEvent } from '../services/automation-engine.service';
 import {
   formatPhoneDisplay,
   normalizePhoneDigits,
@@ -27,6 +28,7 @@ const createContactSchema = z.object({
   tags: z.array(z.string()).optional().default([]),
   origin: z.string().optional().default('Cadastro Manual'),
   lgpdConsent: z.boolean().optional().default(true),
+  marketingOptIn: z.boolean().optional(),
 });
 
 const patchContactSchema = z.object({
@@ -44,6 +46,7 @@ const patchContactSchema = z.object({
     .optional(),
   tags: z.array(z.string()).optional(),
   lgpdStatus: z.enum(['ativo', 'opt_out', 'anonimizado']).optional(),
+  marketingOptIn: z.boolean().optional(),
 });
 
 const importContactsSchema = z.object({
@@ -74,9 +77,19 @@ export async function contactsRoutes(app: FastifyInstance): Promise<void> {
         stage?: CrmStage;
       };
 
+      let agentContactIds: string[] | null = null;
+      if (request.user!.role === 'AGENT') {
+        const assignedConvs = await prisma.conversation.findMany({
+          where: { tenantId: request.tenantId, assignedUserId: request.user!.sub },
+          select: { contactId: true },
+        });
+        agentContactIds = assignedConvs.map((c) => c.contactId);
+      }
+
       const contacts = await prisma.contact.findMany({
         where: {
           tenantId: request.tenantId,
+          ...(agentContactIds ? { id: { in: agentContactIds } } : {}),
           ...(stage ? { stage } : {}),
           ...(tag && tag !== 'todas' ? { tags: { has: tag } } : {}),
           ...(q
@@ -111,8 +124,22 @@ export async function contactsRoutes(app: FastifyInstance): Promise<void> {
         return reply.status(400).send({ error: 'Dados do contato inválidos.' });
       }
 
-      const { name, phone, email, stage, tags, origin, lgpdConsent } = parsed.data;
+      const { name, phone, email, stage, tags, origin, lgpdConsent, marketingOptIn } = parsed.data;
       const norm = normalizePhoneDigits(phone);
+
+      if (norm) {
+        const dup = await prisma.contact.findFirst({
+          where: { tenantId: request.tenantId, phoneNormalized: norm },
+        });
+        if (dup) {
+          return reply.status(409).send({
+            error: `Já existe um contato cadastrado com este telefone (${dup.name}).`,
+            existingContactId: dup.id,
+          });
+        }
+      }
+
+      const effectiveOptIn = marketingOptIn !== undefined ? marketingOptIn : lgpdConsent;
 
       const contact = await prisma.contact.create({
         data: {
@@ -127,7 +154,46 @@ export async function contactsRoutes(app: FastifyInstance): Promise<void> {
           lgpdConsent,
           lgpdConsentAt: lgpdConsent ? new Date() : null,
           lgpdStatus: lgpdConsent ? 'ativo' : 'opt_out',
+          marketingOptIn: lgpdConsent ? effectiveOptIn : false,
         },
+      });
+
+      // If created by an AGENT, open an assigned conversation so the agent retains visibility
+      if (request.user!.role === 'AGENT') {
+        await prisma.conversation.create({
+          data: {
+            tenantId: request.tenantId,
+            contactId: contact.id,
+            assignedUserId: request.user!.sub,
+            status: 'OPEN',
+            channel: 'WhatsApp Oficial',
+            lastMessageAt: new Date(),
+          },
+        });
+      }
+
+      await recordAuditLog({
+        tenantId: request.tenantId,
+        userId: request.user?.sub,
+        action: 'CONTACT_CREATED',
+        entity: 'contacts',
+        entityId: contact.id,
+        metadata: { name: contact.name, stage: contact.stage },
+        ipAddress: request.ip,
+      });
+
+      // Trigger deterministic automations (non-blocking)
+      void emitAutomationEvent({
+        tenantId: request.tenantId,
+        triggerType: 'CONTACT_CREATED',
+        contactId: contact.id,
+        eventId: `contact-created:${contact.id}`,
+      });
+      void emitAutomationEvent({
+        tenantId: request.tenantId,
+        triggerType: 'LEAD_CREATED',
+        contactId: contact.id,
+        eventId: `lead-created:${contact.id}`,
       });
 
       return reply.status(201).send({ contact: serializeContact(contact) });
@@ -157,6 +223,18 @@ export async function contactsRoutes(app: FastifyInstance): Promise<void> {
         return reply.status(404).send({ error: 'Contato não encontrado.' });
       }
 
+      if (request.user!.role === 'AGENT') {
+        const assigned = await prisma.conversation.findFirst({
+          where: { tenantId: request.tenantId, contactId: id, assignedUserId: request.user!.sub },
+          select: { id: true },
+        });
+        if (!assigned) {
+          return reply.status(403).send({
+            error: 'Você só pode editar contatos atribuídos à sua fila de atendimento.',
+          });
+        }
+      }
+
       const updated = await prisma.contact.update({
         where: { id },
         data: {
@@ -167,13 +245,34 @@ export async function contactsRoutes(app: FastifyInstance): Promise<void> {
           stage: parsed.data.stage as CrmStage | undefined,
           tags: parsed.data.tags,
           lgpdStatus: parsed.data.lgpdStatus as LgpdStatus | undefined,
+          ...(parsed.data.lgpdStatus === 'opt_out' ? { lgpdConsent: false, marketingOptIn: false } : {}),
+          ...(parsed.data.marketingOptIn !== undefined
+            ? { marketingOptIn: parsed.data.marketingOptIn }
+            : {}),
         },
       });
 
-      if (parsed.data.stage) {
+      if (parsed.data.stage && parsed.data.stage !== existing.stage) {
         await prisma.deal.updateMany({
           where: { contactId: id, tenantId: request.tenantId },
           data: { stage: parsed.data.stage as CrmStage, lastInteractionAt: new Date() },
+        });
+        void emitAutomationEvent({
+          tenantId: request.tenantId,
+          triggerType: 'CRM_STAGE_CHANGED',
+          contactId: id,
+          eventId: `stage:${id}:${parsed.data.stage}:${Date.now()}`,
+          payload: { previousStage: existing.stage, stage: parsed.data.stage },
+        });
+      }
+
+      if (parsed.data.tags) {
+        void emitAutomationEvent({
+          tenantId: request.tenantId,
+          triggerType: 'TAG_CHANGED',
+          contactId: id,
+          eventId: `tag:${id}:${Date.now()}`,
+          payload: { tags: parsed.data.tags },
         });
       }
 
@@ -184,7 +283,7 @@ export async function contactsRoutes(app: FastifyInstance): Promise<void> {
   app.post(
     '/api/contacts/import',
     {
-      preHandler: [authenticate],
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
       schema: {
         tags: ['Contatos & LGPD'],
         summary: 'Importa lote de contatos CSV para o banco Neon',
@@ -235,7 +334,7 @@ export async function contactsRoutes(app: FastifyInstance): Promise<void> {
   app.post(
     '/api/contacts/:id/anonymize',
     {
-      preHandler: [authenticate],
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
       schema: {
         tags: ['Contatos & LGPD'],
         summary: 'Anonimiza dados pessoais do titular conforme Art. 18 da LGPD e grava Audit Log',

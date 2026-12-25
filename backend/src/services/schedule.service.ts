@@ -17,6 +17,7 @@ import { emitToTenant } from '../lib/socket';
 import { formatPhoneDisplay, normalizePhoneDigits } from './serializer.service';
 import { whatsAppManager } from '../providers/whatsapp/WhatsAppManager';
 import { createOrReuseProtocolForAppointment } from './protocol.service';
+import { emitAutomationEvent } from './automation-engine.service';
 import {
   scheduleAppointmentReminders,
   triggerImmediateAppointmentNotification,
@@ -267,10 +268,12 @@ export async function ensureTenantScheduleDefaults(tenantId: string): Promise<{
   professionals: ProfessionalWithUnitSchedules[];
   services: ScheduleService[];
 }> {
-  let config = await prisma.scheduleConfig.findUnique({ where: { tenantId } });
-  if (!config) {
-    config = await prisma.scheduleConfig.create({
-      data: {
+  let config: ScheduleConfig;
+  try {
+    config = await prisma.scheduleConfig.upsert({
+      where: { tenantId },
+      update: {},
+      create: {
         tenantId,
         timezone: 'America/Sao_Paulo',
         businessHours: DEFAULT_BUSINESS_HOURS as unknown as Prisma.InputJsonValue,
@@ -289,6 +292,12 @@ export async function ensureTenantScheduleDefaults(tenantId: string): Promise<{
         sendCancelWhatsapp: true,
       },
     });
+  } catch (err: any) {
+    if (err?.code === 'P2002') {
+      config = await prisma.scheduleConfig.findUniqueOrThrow({ where: { tenantId } });
+    } else {
+      throw err;
+    }
   }
 
   const tenant = await prisma.tenant.findUnique({
@@ -1226,6 +1235,20 @@ export async function createAppointment(params: {
     action: 'CREATED',
     appointment: dto,
   });
+
+  if (linkedContactId) {
+    void emitAutomationEvent({
+      tenantId: params.tenantId,
+      triggerType: 'APPOINTMENT_CREATED',
+      contactId: linkedContactId,
+      eventId: `appt-created:${created.id}`,
+      payload: {
+        appointmentId: created.id,
+        serviceName: created.serviceName,
+        startAt: created.startAt.toISOString(),
+      },
+    });
+  }
 
   return dto;
 }

@@ -15,7 +15,10 @@ import {
   cancelPendingRunsForCampaign,
   detectFlowCycles,
   emitAutomationEvent,
+  executeAutomationRun,
+  executeCampaignControlled,
   processDueAutomationRuns,
+  resolveCampaignAudience,
   simulateFlowDryRun,
 } from '../services/automation-engine.service';
 import {
@@ -69,7 +72,14 @@ export async function campaignsRoutes(app: FastifyInstance) {
         }),
         prisma.automationRun.findMany({
           where: { tenantId },
-          select: { status: true, responded: true, converted: true, revenueAmount: true, campaignId: true },
+          select: {
+            status: true,
+            responded: true,
+            converted: true,
+            revenueAmount: true,
+            campaignId: true,
+            logs: { select: { outputSummary: true, status: true } },
+          },
         }),
         prisma.benefitCoupon.count({ where: { tenantId } }),
         prisma.referralProgramEvent.findMany({
@@ -81,8 +91,25 @@ export async function campaignsRoutes(app: FastifyInstance) {
         checkTenantAITokenBudget(tenantId),
       ]);
 
-      const totalSent = runs.filter((r) => r.status === 'COMPLETED' || r.status === 'WAITING').length;
+      const runsProcessed = runs.filter((r) => r.status === 'COMPLETED').length;
+      const runsWaiting = runs.filter((r) => r.status === 'WAITING').length;
       const totalFailed = runs.filter((r) => r.status === 'FAILED').length;
+      let messagesDeliveredReal = 0;
+      let messagesLocalOrSandbox = 0;
+      for (const r of runs) {
+        for (const lg of r.logs || []) {
+          const out = (lg.outputSummary || {}) as Record<string, any>;
+          if (out.deliveryState === 'DELIVERED_PROVIDER' || out.deliveryState === 'SENT_RESEND') {
+            messagesDeliveredReal++;
+          } else if (
+            out.deliveryState === 'LOCAL_ONLY_DISCONNECTED' ||
+            out.deliveryState === 'SANDBOX_NO_PROVIDER'
+          ) {
+            messagesLocalOrSandbox++;
+          }
+        }
+      }
+      const totalSent = messagesDeliveredReal + messagesLocalOrSandbox;
       const totalResponded = runs.filter((r) => r.responded).length;
       const totalConverted =
         runs.filter((r) => r.converted).length +
@@ -90,7 +117,10 @@ export async function campaignsRoutes(app: FastifyInstance) {
       const totalReferrals = referrals.filter((r) => r.status !== 'LINK_GENERATED').length;
       const totalLeadsGenerated =
         referrals.filter((r) => ['LEAD_CAPTURED', 'QUALIFIED', 'REWARDED'].includes(r.status)).length;
-      const totalBudget = campaigns.reduce((acc, c) => acc + Number(c.budgetAmount || 0), 0);
+      // Only active/scheduled/paused/ended campaigns count toward real campaign cost (never drafts)
+      const totalBudget = campaigns
+        .filter((c) => c.status !== 'DRAFT')
+        .reduce((acc, c) => acc + Number(c.budgetAmount || 0), 0);
       const totalRevenue =
         campaigns.reduce((acc, c) => acc + Number(c.attributedRevenue || 0), 0) +
         runs.reduce((acc, r) => acc + Number(r.revenueAmount || 0), 0);
@@ -106,8 +136,11 @@ export async function campaignsRoutes(app: FastifyInstance) {
       return reply.send({
         kpis: {
           eligibleAudience,
+          runsProcessed,
+          runsWaiting,
           messagesSent: totalSent,
-          messagesDelivered: totalSent,
+          messagesDelivered: messagesDeliveredReal,
+          messagesLocalOrSandbox,
           responseRatePct,
           leadsGenerated: totalLeadsGenerated,
           referralsCompleted: totalReferrals,
@@ -488,6 +521,121 @@ export async function campaignsRoutes(app: FastifyInstance) {
         sampleContext: parsed.data.sampleContext,
       });
       return reply.send(result);
+    }
+  );
+
+  // 7b. Audience Segmentation & Eligibility Preview (before creating or dispatching)
+  app.post(
+    '/api/campaigns/audience-preview',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['Campanhas & Automações'],
+        summary: 'Calcula prévia de destinatários elegíveis e excluídos (LGPD, opt-in, etiquetas, etapa e canal)',
+      },
+    },
+    async (request, reply) => {
+      const schema = z.object({
+        audienceSegment: z.record(z.any()).optional().default({}),
+        category: z.string().optional().default('CUSTOM'),
+        contactIds: z.array(z.string().uuid()).optional(),
+      });
+      const parsed = schema.safeParse(request.body);
+      if (!parsed.success) return reply.status(400).send({ error: 'Segmentação inválida.' });
+
+      const result = await resolveCampaignAudience({
+        tenantId: request.tenantId,
+        audienceSegment: parsed.data.audienceSegment,
+        category: parsed.data.category,
+        explicitContactIds: parsed.data.contactIds,
+      });
+
+      return reply.send({
+        totalScanned: result.totalScanned,
+        eligibleCount: result.eligible.length,
+        excludedCount: result.excluded.length,
+        eligibleSample: result.eligible.slice(0, 50).map((c) => ({
+          id: c.id,
+          name: c.name,
+          phone: c.phone,
+          email: c.email,
+          stage: c.stage,
+          tags: c.tags,
+          marketingOptIn: c.marketingOptIn,
+        })),
+        excludedSample: result.excluded.slice(0, 50),
+      });
+    }
+  );
+
+  // 7c. Controlled Campaign Execution (real or dry-run, optional test contactIds, skipDelay)
+  app.post(
+    '/api/campaigns/:id/execute',
+    {
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
+      schema: {
+        tags: ['Campanhas & Automações'],
+        summary: 'Executa uma campanha controlada (ou simulação dry-run) para o público elegível ou contatos de teste',
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const schema = z.object({
+        contactIds: z.array(z.string().uuid()).optional(),
+        dryRun: z.boolean().optional().default(false),
+        skipDelay: z.boolean().optional().default(true),
+        batchKey: z.string().min(2).max(80).optional(),
+      });
+      const parsed = schema.safeParse(request.body || {});
+      if (!parsed.success) return reply.status(400).send({ error: 'Parâmetros de execução inválidos.' });
+
+      try {
+        const result = await executeCampaignControlled({
+          tenantId: request.tenantId,
+          campaignId: id,
+          contactIds: parsed.data.contactIds,
+          dryRun: parsed.data.dryRun,
+          skipDelay: parsed.data.skipDelay,
+          batchKey: parsed.data.batchKey,
+          actorUserId: request.user?.sub ?? null,
+        });
+        return reply.send(result);
+      } catch (err: any) {
+        return reply.status(400).send({ error: err?.message || 'Erro ao executar campanha.' });
+      }
+    }
+  );
+
+  // 7d. Retry Failed Run
+  app.post(
+    '/api/campaigns/:id/runs/:runId/retry',
+    {
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
+      schema: {
+        tags: ['Campanhas & Automações'],
+        summary: 'Reprocessa uma execução falha de campanha/automação',
+      },
+    },
+    async (request, reply) => {
+      const { id, runId } = request.params as { id: string; runId: string };
+      const existing = await prisma.automationRun.findFirst({
+        where: { id: runId, campaignId: id, tenantId: request.tenantId },
+      });
+      if (!existing) return reply.status(404).send({ error: 'Execução não encontrada.' });
+      if (existing.status !== 'FAILED') {
+        return reply.status(400).send({ error: 'Apenas execuções com status FAILED podem ser reprocessadas.' });
+      }
+
+      await prisma.automationRun.update({
+        where: { id: existing.id },
+        data: { status: 'RUNNING', errorMessage: null },
+      });
+      await executeAutomationRun(existing.id, { skipDelay: true, allowDraftTest: true });
+      const updated = await prisma.automationRun.findUnique({
+        where: { id: existing.id },
+        include: { logs: { orderBy: { createdAt: 'asc' } } },
+      });
+      return reply.send({ ok: true, run: updated });
     }
   );
 

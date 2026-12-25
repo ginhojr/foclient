@@ -4,9 +4,10 @@ import { z } from 'zod';
 import { recordAuditLog } from '../lib/audit';
 import { prisma } from '../lib/prisma';
 import { emitToTenant } from '../lib/socket';
-import { authenticate } from '../middlewares/auth';
+import { authenticate, requireRoles } from '../middlewares/auth';
 import { whatsAppManager } from '../providers/whatsapp/WhatsAppManager';
 import { buildPixCopyPasteCode } from '../services/pix.service';
+import { emitAutomationEvent } from '../services/automation-engine.service';
 import {
   formatDateBR,
   mapPlanFromFrontend,
@@ -166,7 +167,7 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
   app.patch(
     '/api/billing/subscription',
     {
-      preHandler: [authenticate],
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN')],
       schema: {
         tags: ['Financeiro & Pix'],
         summary: 'Altera plano da empresa (Starter / Growth / Scale) e atualiza franquias',
@@ -206,7 +207,7 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
   app.post(
     '/api/billing/subscription/payment-method',
     {
-      preHandler: [authenticate],
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN')],
       schema: {
         tags: ['Financeiro & Pix'],
         summary: 'Salva cartão tokenizado do gateway para assinatura SaaS (sem armazenar número completo)',
@@ -259,7 +260,7 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
   app.post(
     '/api/billing/subscription/cancel-trial',
     {
-      preHandler: [authenticate],
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN')],
       schema: {
         tags: ['Financeiro & Pix'],
         summary: 'Cancela a renovação automática durante o período de teste gratuito sem cobrança',
@@ -474,6 +475,16 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
         where: { id: targetCharge.id },
         data: { status: 'PAID', paidAt: now },
       });
+
+      if (targetCharge.contactId) {
+        void emitAutomationEvent({
+          tenantId: request.tenantId,
+          triggerType: 'PAYMENT_CONFIRMED',
+          contactId: targetCharge.contactId,
+          eventId: `pix-paid:${paidCharge.id}`,
+          payload: { amount: paidCharge.amount, description: paidCharge.description },
+        });
+      }
 
       const clientName = targetCharge.contact?.name ?? 'Cliente WhatsApp';
 

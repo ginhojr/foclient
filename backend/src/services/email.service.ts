@@ -132,3 +132,62 @@ export async function sendTeamInviteEmail(params: {
     message: `Link de convite gerado. Compartilhe o link seguro diretamente com ${params.name}.`,
   };
 }
+
+export async function sendCampaignEmail(params: {
+  to: string;
+  contactName: string;
+  companyName: string;
+  subject: string;
+  text: string;
+}): Promise<EmailSendResult> {
+  const cleanEmail = String(params.to || '').trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+    return {
+      sent: false,
+      deliveryMode: 'sandbox',
+      message: 'Contato não possui endereço de e-mail válido cadastrado.',
+    };
+  }
+
+  const escapedBody = params.text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\n/g, '<br/>');
+
+  const html = `
+    <div style="font-family: sans-serif; max-width: 560px; margin: 0 auto; color: #0f172a; line-height: 1.6;">
+      <h2 style="color: #4f46e5; margin-bottom: 12px;">${params.companyName}</h2>
+      <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px;">
+        ${escapedBody}
+      </div>
+      <p style="font-size: 11px; color: #64748b; margin-top: 16px;">
+        Mensagem enviada por ${params.companyName} via FOCLIENT. Caso não queira mais receber comunicados promocionais, responda solicitando descadastro (LGPD).
+      </p>
+    </div>
+  `;
+
+  const delivered = await sendViaResend({
+    to: cleanEmail,
+    subject: params.subject || `Comunicado de ${params.companyName}`,
+    html,
+    text: params.text,
+  });
+
+  if (delivered) {
+    return {
+      sent: true,
+      deliveryMode: 'resend',
+      message: `E-mail aceito pelo provedor Resend para ${cleanEmail}.`,
+    };
+  }
+
+  console.info(
+    `[EmailService][SANDBOX] E-mail de campanha para ${cleanEmail} (${params.companyName}) — Assunto: ${params.subject}`
+  );
+  return {
+    sent: false,
+    deliveryMode: 'sandbox',
+    message: `RESEND_API_KEY não configurada no servidor: e-mail registrado em modo sandbox para ${cleanEmail}.`,
+  };
+}

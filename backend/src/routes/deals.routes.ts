@@ -1,8 +1,10 @@
 import { CrmStage } from '@prisma/client';
 import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { recordAuditLog } from '../lib/audit';
 import { prisma } from '../lib/prisma';
 import { authenticate } from '../middlewares/auth';
+import { emitAutomationEvent } from '../services/automation-engine.service';
 import {
   formatPhoneDisplay,
   normalizePhoneDigits,
@@ -52,8 +54,20 @@ export async function dealsRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (request, reply) => {
+      let agentContactIds: string[] | null = null;
+      if (request.user!.role === 'AGENT') {
+        const assigned = await prisma.conversation.findMany({
+          where: { tenantId: request.tenantId, assignedUserId: request.user!.sub },
+          select: { contactId: true },
+        });
+        agentContactIds = assigned.map((c) => c.contactId);
+      }
+
       const deals = await prisma.deal.findMany({
-        where: { tenantId: request.tenantId },
+        where: {
+          tenantId: request.tenantId,
+          ...(agentContactIds ? { contactId: { in: agentContactIds } } : {}),
+        },
         include: { contact: true },
         orderBy: { updatedAt: 'desc' },
       });
@@ -120,6 +134,24 @@ export async function dealsRoutes(app: FastifyInstance): Promise<void> {
         include: { contact: true },
       });
 
+      await recordAuditLog({
+        tenantId: request.tenantId,
+        userId: request.user?.sub,
+        action: 'DEAL_CREATED',
+        entity: 'deals',
+        entityId: deal.id,
+        metadata: { title: deal.title, stage: deal.stage, value: deal.value },
+        ipAddress: request.ip,
+      });
+
+      void emitAutomationEvent({
+        tenantId: request.tenantId,
+        triggerType: 'LEAD_CREATED',
+        contactId: contact.id,
+        eventId: `deal-created:${deal.id}`,
+        payload: { dealId: deal.id, title: deal.title, value: deal.value },
+      });
+
       return reply.status(201).send({
         deal: serializeDeal(deal),
         contact: serializeContact(contact),
@@ -148,6 +180,16 @@ export async function dealsRoutes(app: FastifyInstance): Promise<void> {
       });
       if (!existing) {
         return reply.status(404).send({ error: 'Negócio não encontrado.' });
+      }
+
+      if (request.user!.role === 'AGENT') {
+        const assigned = await prisma.conversation.findFirst({
+          where: { tenantId: request.tenantId, contactId: existing.contactId, assignedUserId: request.user!.sub },
+          select: { id: true },
+        });
+        if (!assigned) {
+          return reply.status(403).send({ error: 'Você só pode editar negócios atribuídos à sua fila.' });
+        }
       }
 
       const updated = await prisma.deal.update({
@@ -186,6 +228,16 @@ export async function dealsRoutes(app: FastifyInstance): Promise<void> {
         return reply.status(404).send({ error: 'Negócio não encontrado.' });
       }
 
+      if (request.user!.role === 'AGENT') {
+        const assigned = await prisma.conversation.findFirst({
+          where: { tenantId: request.tenantId, contactId: existing.contactId, assignedUserId: request.user!.sub },
+          select: { id: true },
+        });
+        if (!assigned) {
+          return reply.status(403).send({ error: 'Você só pode mover negócios atribuídos à sua fila.' });
+        }
+      }
+
       const [updatedDeal] = await prisma.$transaction([
         prisma.deal.update({
           where: { id },
@@ -200,6 +252,34 @@ export async function dealsRoutes(app: FastifyInstance): Promise<void> {
           data: { stage: parsed.data.stage as CrmStage },
         }),
       ]);
+
+      await recordAuditLog({
+        tenantId: request.tenantId,
+        userId: request.user?.sub,
+        action: 'DEAL_STAGE_CHANGED',
+        entity: 'deals',
+        entityId: updatedDeal.id,
+        metadata: { from: existing.stage, to: parsed.data.stage },
+        ipAddress: request.ip,
+      });
+
+      void emitAutomationEvent({
+        tenantId: request.tenantId,
+        triggerType: 'CRM_STAGE_CHANGED',
+        contactId: existing.contactId,
+        eventId: `deal-stage:${existing.id}:${parsed.data.stage}:${Date.now()}`,
+        payload: { dealId: existing.id, from: existing.stage, stage: parsed.data.stage },
+      });
+
+      if (parsed.data.stage === 'ganho' && existing.stage !== 'ganho') {
+        void emitAutomationEvent({
+          tenantId: request.tenantId,
+          triggerType: 'PURCHASE_COMPLETED',
+          contactId: existing.contactId,
+          eventId: `deal-won:${existing.id}`,
+          payload: { dealId: existing.id, title: existing.title, value: existing.value },
+        });
+      }
 
       return reply.send({ deal: serializeDeal(updatedDeal) });
     }
@@ -221,6 +301,16 @@ export async function dealsRoutes(app: FastifyInstance): Promise<void> {
       });
       if (!existing) {
         return reply.status(404).send({ error: 'Negócio não encontrado.' });
+      }
+
+      if (request.user!.role === 'AGENT') {
+        const assigned = await prisma.conversation.findFirst({
+          where: { tenantId: request.tenantId, contactId: existing.contactId, assignedUserId: request.user!.sub },
+          select: { id: true },
+        });
+        if (!assigned) {
+          return reply.status(403).send({ error: 'Você só pode remover negócios atribuídos à sua fila.' });
+        }
       }
 
       await prisma.deal.delete({ where: { id } });

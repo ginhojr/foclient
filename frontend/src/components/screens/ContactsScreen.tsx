@@ -205,7 +205,8 @@ export function ContactsScreen() {
             Base de Contatos & Conformidade LGPD
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            {activeTenant.contacts.length} contatos cadastrados em {activeTenant.name} · Gestão
+            {activeTenant.contacts.length}{' '}
+            {activeTenant.contacts.length === 1 ? 'contato cadastrado' : 'contatos cadastrados'} em {activeTenant.name} · Gestão
             auditável de opt-in e anonimização
           </p>
         </div>

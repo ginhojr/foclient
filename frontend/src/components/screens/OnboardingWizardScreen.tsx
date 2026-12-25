@@ -133,6 +133,8 @@ const NICHE_UI: Record<
   ESTETICA: { icon: HeartPulse, badge: 'Beleza & Protocolos' },
   OTICA: { icon: Eye, badge: 'Exames & Lentes' },
   MECANICA: { icon: Wrench, badge: 'Automotivo' },
+  IMOBILIARIA: { icon: Building2, badge: 'Imóveis & Visitas' },
+  OUTROS: { icon: Settings, badge: 'Serviços & B2B' },
 };
 
 const STEP_LABELS = [
@@ -891,9 +893,9 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <h1 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
+                  <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
                     Configurações da Empresa
-                  </h1>
+                  </h2>
                   {mandatory && (
                     <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
                       Configuração Inicial
@@ -2047,7 +2049,17 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
                               )
                             )
                           }
-                          placeholder="Ex.: Clareamento a Laser"
+                          placeholder={
+                            businessNiche === 'IMOBILIARIA'
+                              ? 'Ex.: Visita Guiada ao Imóvel'
+                              : businessNiche === 'MECANICA'
+                                ? 'Ex.: Revisão Preventiva Completa'
+                                : businessNiche === 'OTICA'
+                                  ? 'Ex.: Exame de Vista / Ajuste de Armação'
+                                  : businessNiche === 'ESTETICA'
+                                    ? 'Ex.: Limpeza de Pele Profunda'
+                                    : 'Ex.: Consulta / Avaliação'
+                          }
                           className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
                         />
                       </div>
@@ -2525,7 +2537,12 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                   <span>
                     Todos os dados obrigatórios estão validados! Clique em{' '}
-                    <strong>Concluir Onboarding</strong> para ativar a Agenda e a IA.
+                    <strong>
+                      {mandatory
+                        ? 'Concluir Configuração Inicial e Ativar Agenda + IA'
+                        : 'Salvar Configurações da Empresa'}
+                    </strong>{' '}
+                    para sincronizar a Agenda e a IA.
                   </span>
                 </div>
               )}

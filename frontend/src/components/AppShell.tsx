@@ -384,7 +384,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="h-screen w-full flex overflow-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-64 shrink-0 h-full">{sidebarContent}</aside>
+      <aside className="hidden lg:block w-[272px] shrink-0 h-full">{sidebarContent}</aside>
 
       {/* Mobile Drawer Sidebar */}
       {mobileMenuOpen && (

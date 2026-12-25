@@ -12,7 +12,13 @@ export type ScreenId =
   | 'onboarding'
   | 'super-admin';
 
-export type BusinessNiche = 'ODONTOLOGIA' | 'ESTETICA' | 'OTICA' | 'MECANICA';
+export type BusinessNiche =
+  | 'ODONTOLOGIA'
+  | 'ESTETICA'
+  | 'OTICA'
+  | 'MECANICA'
+  | 'IMOBILIARIA'
+  | 'OUTROS';
 
 export type AppointmentStatus =
   | 'SCHEDULED'

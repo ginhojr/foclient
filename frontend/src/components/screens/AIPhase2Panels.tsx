@@ -60,9 +60,16 @@ export function AIPhase2Panels() {
   const [coArenaApiKey, setCoArenaApiKey] = useState('');
   const [freeOnly, setFreeOnly] = useState(true);
   const [modelSearch, setModelSearch] = useState('');
-  const [geminiModels, setGeminiModels] = useState<LLMModelOption[]>([]);
+  const [geminiModels, setGeminiModels] = useState<LLMModelOption[]>([
+    { id: 'gemini-3.1-flash-lite', name: 'Gemini 3.1 Flash-Lite (Recomendado — Ativo)', provider: 'GEMINI' },
+    { id: 'gemini-flash-latest', name: 'Gemini Flash Latest (Sempre Atualizado)', provider: 'GEMINI' },
+    { id: 'gemini-3-flash-preview', name: 'Gemini 3 Flash Preview', provider: 'GEMINI' },
+    { id: 'gemini-3.1-pro-preview', name: 'Gemini 3.1 Pro Preview (Alta Complexidade)', provider: 'GEMINI' },
+  ]);
   const [openRouterModels, setOpenRouterModels] = useState<LLMModelOption[]>([]);
-  const [coArenaModels, setCoArenaModels] = useState<LLMModelOption[]>([]);
+  const [coArenaModels, setCoArenaModels] = useState<LLMModelOption[]>([
+    { id: 'ergo-1-0', name: 'Amazon Ergo 1.0 (CoArena)', provider: 'COARENA' },
+  ]);
   const [llmUsageSummary, setLlmUsageSummary] = useState<any>(null);
   const [loadingModels, setLoadingModels] = useState(false);
 
@@ -83,22 +90,31 @@ export function AIPhase2Panels() {
   const loadLLMData = async (onlyFree = freeOnly, search = modelSearch) => {
     setLoadingModels(true);
     try {
-      const [agentRes, modelsRes, usageRes] = await Promise.all([
+      const [agentSettled, modelsSettled, usageSettled] = await Promise.allSettled([
         api.getAIAgent(),
         api.getLLMModels({ freeOnly: onlyFree, search }),
         api.getLLMUsage(),
       ]);
-      const ag = agentRes.agentConfig;
-      if (ag?.llmProvider) setLlmProvider(ag.llmProvider);
-      if (ag?.llmModel) setLlmModel(ag.llmModel);
-      if (ag?.llmFallbackProvider) setFallbackProvider(ag.llmFallbackProvider);
-      if (ag?.llmFallbackModel) setFallbackModel(ag.llmFallbackModel);
-      setGeminiModels(modelsRes.geminiModels || []);
-      setOpenRouterModels(modelsRes.openRouterModels || []);
-      setCoArenaModels(modelsRes.coArenaModels || []);
-      setLlmUsageSummary(usageRes.summary || null);
-    } catch {
-      // ignore
+      if (agentSettled.status === 'fulfilled') {
+        const ag = agentSettled.value.agentConfig;
+        if (ag?.llmProvider) setLlmProvider(ag.llmProvider);
+        if (ag?.llmModel) setLlmModel(ag.llmModel);
+        if (ag?.llmFallbackProvider) setFallbackProvider(ag.llmFallbackProvider);
+        if (ag?.llmFallbackModel) setFallbackModel(ag.llmFallbackModel);
+      }
+      if (modelsSettled.status === 'fulfilled') {
+        const modelsRes = modelsSettled.value;
+        if (Array.isArray(modelsRes.geminiModels) && modelsRes.geminiModels.length > 0) {
+          setGeminiModels(modelsRes.geminiModels);
+        }
+        setOpenRouterModels(modelsRes.openRouterModels || []);
+        if (Array.isArray(modelsRes.coArenaModels) && modelsRes.coArenaModels.length > 0) {
+          setCoArenaModels(modelsRes.coArenaModels);
+        }
+      }
+      if (usageSettled.status === 'fulfilled') {
+        setLlmUsageSummary(usageSettled.value.summary || null);
+      }
     } finally {
       setLoadingModels(false);
     }

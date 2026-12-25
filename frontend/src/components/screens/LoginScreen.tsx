@@ -55,6 +55,18 @@ const MVP_NICHES: {
     subtitle: 'Revisões, óleo e boxes/mecânicos',
     icon: Wrench,
   },
+  {
+    id: 'IMOBILIARIA',
+    label: 'Imobiliária',
+    subtitle: 'Corretores, visitas e propostas',
+    icon: Building2,
+  },
+  {
+    id: 'OUTROS',
+    label: 'Serviços / B2B',
+    subtitle: 'Atendimento e agenda sob medida',
+    icon: Sparkles,
+  },
 ];
 
 const PLAN_SUMMARY: Record<'STARTER' | 'GROWTH' | 'SCALE', { name: string; price: number }> = {

@@ -703,6 +703,28 @@ export class BaileysProvider implements IWhatsAppProvider {
       message: serializeMessage(savedMsg),
     });
 
+    // 4b. Fire deterministic automation triggers (non-blocking, dynamic import avoids cycle)
+    void import('../../services/automation-engine.service')
+      .then(({ emitAutomationEvent }) => {
+        if (isNewContact) {
+          void emitAutomationEvent({
+            tenantId,
+            triggerType: 'LEAD_CREATED',
+            contactId: contact.id,
+            eventId: `wa-lead:${contact.id}`,
+            payload: { message: content },
+          });
+        }
+        void emitAutomationEvent({
+          tenantId,
+          triggerType: 'MESSAGE_RECEIVED',
+          contactId: contact.id,
+          eventId: `wa-msg:${savedMsg.id}`,
+          payload: { message: content, conversationId: conversation.id },
+        });
+      })
+      .catch(() => {});
+
     // 5. If Conversation is in BOT mode (IA Active), debounce & aggregate consecutive client messages (3.5s window)
     if (conversation.status === 'BOT') {
       const batchKey = `${tenantId}:${conversation.id}`;

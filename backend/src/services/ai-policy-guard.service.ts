@@ -74,10 +74,11 @@ export const DEFAULT_AI_POLICY: EffectiveAIPolicy = {
 };
 
 export async function getOrCreateAIPolicy(tenantId: string): Promise<EffectiveAIPolicy> {
-  const existing = await prisma.aIPolicyConfig.findUnique({ where: { tenantId } });
-  if (!existing) {
-    const created = await prisma.aIPolicyConfig.create({
-      data: {
+  try {
+    const row = await prisma.aIPolicyConfig.upsert({
+      where: { tenantId },
+      update: {},
+      create: {
         tenantId,
         objective: DEFAULT_AI_POLICY.objective,
         tone: DEFAULT_AI_POLICY.tone,
@@ -99,9 +100,14 @@ export async function getOrCreateAIPolicy(tenantId: string): Promise<EffectiveAI
         monthlyTokenLimit: DEFAULT_AI_POLICY.monthlyTokenLimit,
       },
     });
-    return mapDbPolicy(created);
+    return mapDbPolicy(row);
+  } catch (err: any) {
+    if (err?.code === 'P2002') {
+      const existing = await prisma.aIPolicyConfig.findUniqueOrThrow({ where: { tenantId } });
+      return mapDbPolicy(existing);
+    }
+    throw err;
   }
-  return mapDbPolicy(existing);
 }
 
 function mapDbPolicy(row: any): EffectiveAIPolicy {

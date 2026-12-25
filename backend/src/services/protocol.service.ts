@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { recordAuditLog } from '../lib/audit';
 import { prisma } from '../lib/prisma';
+import { emitAutomationEvent } from './automation-engine.service';
 
 export const PROTOCOL_INCLUDE = {
   contact: { select: { id: true, name: true, phone: true, email: true } },
@@ -354,6 +355,21 @@ export async function updateServiceProtocol(params: {
     },
     ipAddress: params.ipAddress ?? undefined,
   });
+
+  if (nextSaleStatus === 'SOLD' && existing.saleStatus !== 'SOLD') {
+    void emitAutomationEvent({
+      tenantId: params.tenantId,
+      triggerType: 'PURCHASE_COMPLETED',
+      contactId: existing.contactId,
+      eventId: `protocol-sold:${updated.id}`,
+      payload: {
+        protocolCode: updated.code,
+        serviceName: updated.serviceName,
+        negotiatedAmount: updated.negotiatedAmount,
+        amountReceived: updated.amountReceived,
+      },
+    });
+  }
 
   return serializeProtocol(updated);
 }

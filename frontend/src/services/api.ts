@@ -139,7 +139,7 @@ export const api = {
     }),
   register: (payload: {
     companyName: string;
-    businessNiche: 'ODONTOLOGIA' | 'ESTETICA' | 'OTICA' | 'MECANICA';
+    businessNiche: string;
     segment?: string;
     name: string;
     whatsappNumber?: string;
@@ -177,7 +177,7 @@ export const api = {
   getOnboardingState: () => apiRequest('/onboarding/state'),
   saveOnboardingDraft: (payload: {
     step: number;
-    businessNiche?: 'ODONTOLOGIA' | 'ESTETICA' | 'OTICA' | 'MECANICA';
+    businessNiche?: string;
     draft: Record<string, unknown>;
   }) =>
     apiRequest('/onboarding/draft', {
@@ -688,6 +688,19 @@ export const api = {
   deleteCampaign: (id: string) => apiRequest(`/campaigns/${id}`, { method: 'DELETE' }),
   simulateCampaign: (payload: Record<string, unknown>) =>
     apiRequest('/campaigns/simulate', { method: 'POST', body: JSON.stringify(payload) }),
+  previewCampaignAudience: (payload: {
+    audienceSegment?: Record<string, unknown>;
+    category?: string;
+    contactIds?: string[];
+  }) =>
+    apiRequest('/campaigns/audience-preview', { method: 'POST', body: JSON.stringify(payload) }),
+  executeCampaign: (
+    id: string,
+    payload: { contactIds?: string[]; dryRun?: boolean; skipDelay?: boolean; batchKey?: string }
+  ) =>
+    apiRequest(`/campaigns/${id}/execute`, { method: 'POST', body: JSON.stringify(payload) }),
+  retryCampaignRun: (campaignId: string, runId: string) =>
+    apiRequest(`/campaigns/${campaignId}/runs/${runId}/retry`, { method: 'POST' }),
   triggerCampaignEvent: (payload: Record<string, unknown>) =>
     apiRequest('/campaigns/trigger-event', { method: 'POST', body: JSON.stringify(payload) }),
   getCampaignRuns: (campaignId?: string) =>
