@@ -117,8 +117,40 @@ async function bootstrap() {
   console.log(`📚 OpenAPI / Swagger Docs available at http://localhost:${env.PORT}/docs`);
   console.log(`⚡ Socket.io Real-time Server attached & ready\n`);
 
-  // Auto-restore persisted WhatsApp Multi-Device sessions without requiring new QR Code
-  whatsAppManager.restorePersistedSessions().catch((err) =>
+  // Graceful shutdown so rolling deploys (e.g. Render) release Baileys WebSockets cleanly
+  // without wiping PostgreSQL Multi-Device credentials or fighting the incoming container.
+  let shuttingDown = false;
+  const handleShutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[Shutdown] Received ${signal}. Closing WhatsApp sockets & HTTP server gracefully...`);
+    try {
+      await whatsAppManager.gracefulShutdown();
+      await app.close();
+      await prisma.$disconnect();
+    } catch (err) {
+      console.warn('[Shutdown] Warning while closing resources:', err);
+    } finally {
+      process.exit(0);
+    }
+  };
+  process.once('SIGTERM', () => {
+    void handleShutdown('SIGTERM');
+  });
+  process.once('SIGINT', () => {
+    void handleShutdown('SIGINT');
+  });
+
+  // Auto-restore persisted WhatsApp Multi-Device sessions without requiring new QR Code.
+  // In production, wait 12s so any outgoing rolling-deploy container finishes releasing its sockets first.
+  const restoreDelayMs =
+    process.env.WA_AUTORECONNECT_DELAY_MS !== undefined
+      ? Math.max(0, Number(process.env.WA_AUTORECONNECT_DELAY_MS) || 0)
+      : env.NODE_ENV === 'production'
+        ? 12000
+        : 0;
+
+  whatsAppManager.restorePersistedSessions(restoreDelayMs).catch((err) =>
     console.warn('[Bootstrap] WhatsApp auto-restore warning:', err)
   );
 }

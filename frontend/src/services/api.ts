@@ -231,7 +231,11 @@ export const api = {
 
   // WhatsApp Real Engine (Baileys Multi-Device / Meta Cloud API Strategy)
   getWhatsAppStatus: () => apiRequest('/whatsapp/status'),
-  connectWhatsApp: () => apiRequest('/whatsapp/connect', { method: 'POST' }),
+  connectWhatsApp: (options?: { fresh?: boolean }) =>
+    apiRequest('/whatsapp/connect', {
+      method: 'POST',
+      body: JSON.stringify({ fresh: Boolean(options?.fresh) }),
+    }),
   disconnectWhatsApp: () => apiRequest('/whatsapp/disconnect', { method: 'POST' }),
   sendDirectWhatsApp: (to: string, text: string) =>
     apiRequest('/whatsapp/send', {

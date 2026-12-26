@@ -303,6 +303,7 @@ export interface WhatsAppLiveStatus {
   provider: 'BAILEYS' | 'OPENWA' | 'META_CLOUD_API';
   engineName: string;
   status: 'DISCONNECTED' | 'CONNECTING' | 'QR_READY' | 'CONNECTED';
+  statusDetail?: string | null;
   qrCode: string | null;
   phoneNumber: string | null;
   lastConnectedAt?: string | null;

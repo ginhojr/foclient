@@ -46,8 +46,12 @@ class WhatsAppManagerSingleton {
     return provider.sendMedia(tenantId, toPhone, mediaUrl, caption, mediaType);
   }
 
-  public async restorePersistedSessions(): Promise<void> {
-    await this.baileys.restorePersistedSessions();
+  public async restorePersistedSessions(delayMs = 0): Promise<void> {
+    await this.baileys.restorePersistedSessions(delayMs);
+  }
+
+  public async gracefulShutdown(): Promise<void> {
+    await this.baileys.gracefulShutdown();
   }
 }
 

@@ -97,7 +97,7 @@ interface FoclientContextValue {
 
   // WhatsApp Real Engine
   refreshWhatsAppStatus: () => Promise<void>;
-  connectWhatsAppSession: () => Promise<void>;
+  connectWhatsAppSession: (options?: { fresh?: boolean }) => Promise<void>;
   disconnectWhatsAppSession: () => Promise<void>;
   sendDirectWhatsAppTest: (to: string, text: string) => Promise<void>;
 
@@ -274,6 +274,7 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
       setWhatsappStatus((prev) => ({
         ...prev,
         status: 'QR_READY',
+        statusDetail: payload.statusDetail ?? 'Escaneie o QR Code com o WhatsApp do seu celular.',
         qrCode: payload.qrCode,
       }));
     };
@@ -283,6 +284,7 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
       setWhatsappStatus((prev) => ({
         ...prev,
         status: payload.status ?? prev.status,
+        statusDetail: payload.statusDetail !== undefined ? payload.statusDetail : prev.statusDetail,
         qrCode: payload.qrCode !== undefined ? payload.qrCode : prev.qrCode,
         phoneNumber: payload.phoneNumber !== undefined ? payload.phoneNumber : prev.phoneNumber,
         engineName: payload.engineName ?? prev.engineName,
@@ -627,14 +629,16 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const connectWhatsAppSession = async () => {
+  const connectWhatsAppSession = async (options?: { fresh?: boolean }) => {
     try {
-      const status = await api.connectWhatsApp();
+      const status = await api.connectWhatsApp(options);
       setWhatsappStatus(status);
       if (status.status === 'QR_READY') {
         showToast('QR Code gerado! Escaneie com o WhatsApp do seu celular.');
       } else if (status.status === 'CONNECTED') {
         showToast('WhatsApp conectado com sucesso!');
+      } else if (status.status === 'CONNECTING') {
+        showToast(status.statusDetail || 'Conectando ao WhatsApp e preparando QR Code...');
       }
     } catch (err: any) {
       showToast(err?.message || 'Erro ao iniciar sessão WhatsApp.');

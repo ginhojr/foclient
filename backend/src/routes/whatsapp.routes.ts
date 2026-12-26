@@ -49,15 +49,23 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (request, reply) => {
+      const body = (request.body as { fresh?: boolean } | null | undefined) ?? {};
       const provider = await whatsAppManager.getProviderForTenant(request.tenantId);
-      const statusInfo = await provider.connect(request.tenantId);
+      const statusInfo = await provider.connect(request.tenantId, {
+        initiatedByUser: true,
+        fresh: Boolean(body.fresh),
+      });
 
       await recordAuditLog({
         tenantId: request.tenantId,
         userId: request.user?.sub,
         action: 'WHATSAPP_CONNECT_INIT',
         entity: 'whatsapp_instances',
-        metadata: { provider: statusInfo.provider, status: statusInfo.status },
+        metadata: {
+          provider: statusInfo.provider,
+          status: statusInfo.status,
+          fresh: Boolean(body.fresh),
+        },
         ipAddress: request.ip,
       });
 
