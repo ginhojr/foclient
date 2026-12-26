@@ -36,39 +36,30 @@ export interface OpenRouterModelInfo {
 
 const DEFAULT_OPENROUTER_MODELS: OpenRouterModelInfo[] = [
   {
-    id: 'google/gemini-2.0-flash-exp:free',
-    name: 'Google Gemini 2.0 Flash (Free)',
-    isFree: true,
-    contextLength: 1000000,
-    promptPrice: '0',
-    completionPrice: '0',
-    recommendedForWhatsApp: true,
-  },
-  {
-    id: 'meta-llama/llama-3.3-70b-instruct:free',
-    name: 'Meta Llama 3.3 70B Instruct (Free)',
-    isFree: true,
-    contextLength: 131072,
-    promptPrice: '0',
-    completionPrice: '0',
-    recommendedForWhatsApp: true,
-  },
-  {
-    id: 'qwen/qwen-2.5-72b-instruct:free',
-    name: 'Qwen 2.5 72B Instruct (Free)',
-    isFree: true,
-    contextLength: 32768,
-    promptPrice: '0',
-    completionPrice: '0',
-    recommendedForWhatsApp: true,
-  },
-  {
     id: 'openai/gpt-4o-mini',
     name: 'OpenAI GPT-4o Mini',
     isFree: false,
     contextLength: 128000,
     promptPrice: '0.00000015',
     completionPrice: '0.0000006',
+    recommendedForWhatsApp: true,
+  },
+  {
+    id: 'google/gemini-2.0-flash-001',
+    name: 'Google Gemini 2.0 Flash',
+    isFree: false,
+    contextLength: 1000000,
+    promptPrice: '0.0000001',
+    completionPrice: '0.0000004',
+    recommendedForWhatsApp: true,
+  },
+  {
+    id: 'meta-llama/llama-3.3-70b-instruct',
+    name: 'Meta Llama 3.3 70B Instruct',
+    isFree: false,
+    contextLength: 131072,
+    promptPrice: '0.00000012',
+    completionPrice: '0.0000003',
     recommendedForWhatsApp: true,
   },
   {
@@ -81,6 +72,10 @@ const DEFAULT_OPENROUTER_MODELS: OpenRouterModelInfo[] = [
     recommendedForWhatsApp: true,
   },
 ];
+
+// Short-lived in-memory circuit breaker for providers returning 503/maintenance or hard outages
+const providerCooldownUntil = new Map<string, { until: number; reason: string }>();
+const CIRCUIT_BREAKER_MS = 5 * 60 * 1000;
 
 let cachedOpenRouterCatalog: { models: OpenRouterModelInfo[]; fetchedAt: number } | null = null;
 
@@ -149,19 +144,40 @@ async function callGemini(apiKey: string, model: string, systemPrompt: string, u
     new Set([primaryModel, 'gemini-3.1-flash-lite', 'gemini-flash-latest', 'gemini-3-flash-preview'])
   );
 
+  const GEMINI_TIMEOUT_MS = 10000;
   let lastErr: unknown = null;
   for (const candidate of candidates) {
     try {
-      const response = await ai.models.generateContent({
-        model: candidate,
-        contents: `${systemPrompt}\n\n${userPrompt}`,
-      });
+      const response = await Promise.race([
+        ai.models.generateContent({
+          model: candidate,
+          contents: userPrompt,
+          config: {
+            systemInstruction: systemPrompt,
+            temperature: 0.35,
+            maxOutputTokens: 520,
+          },
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error(`Gemini timeout (${GEMINI_TIMEOUT_MS}ms) on ${candidate}`)), GEMINI_TIMEOUT_MS)
+        ),
+      ]);
       const text = response.text?.trim();
       if (text) {
-        return { text, promptTokens: 0, outputTokens: 0 };
+        const usage = (response as any).usageMetadata;
+        return {
+          text,
+          promptTokens: Number(usage?.promptTokenCount ?? 0),
+          outputTokens: Number(usage?.candidatesTokenCount ?? 0),
+        };
       }
-    } catch (err) {
+    } catch (err: any) {
       lastErr = err;
+      const msg = String(err?.message || err || '');
+      // On hard quota/auth/timeout errors, fail fast to next provider (e.g. OpenRouter) instead of stacking 3x timeouts on WhatsApp!
+      if (/\b(429|RESOURCE_EXHAUSTED|quota|API_KEY_INVALID|401|403|timeout)\b/i.test(msg)) {
+        break;
+      }
     }
   }
   throw lastErr ?? new Error('Gemini returned empty response');
@@ -173,39 +189,56 @@ async function callOpenRouter(
   systemPrompt: string,
   userPrompt: string
 ) {
-  const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-      'HTTP-Referer': 'https://foclient.local',
-      'X-Title': 'FOCLIENT Clara IA',
-    },
-    body: JSON.stringify({
-      model,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
-      ],
-      temperature: 0.4,
-      max_tokens: 450,
-    }),
-    signal: AbortSignal.timeout(15000),
-  });
+  const TIMEOUT_MS = 14000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const res = await Promise.race([
+      fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': 'https://foclient.local',
+          'X-Title': 'FOCLIENT Clara IA',
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+          temperature: 0.4,
+          max_tokens: 480,
+        }),
+        signal: controller.signal,
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(`OpenRouter timeout (${TIMEOUT_MS}ms)`)), TIMEOUT_MS)
+      ),
+    ]);
 
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`OpenRouter HTTP ${res.status}: ${errText.slice(0, 200)}`);
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`OpenRouter HTTP ${res.status}: ${errText.slice(0, 200)}`);
+    }
+
+    const data = (await Promise.race([
+      res.json(),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(`OpenRouter body timeout (${TIMEOUT_MS}ms)`)), TIMEOUT_MS)
+      ),
+    ])) as any;
+    const text = data.choices?.[0]?.message?.content?.trim();
+    if (!text) throw new Error('OpenRouter returned empty completion');
+    return {
+      text,
+      promptTokens: Number(data.usage?.prompt_tokens ?? 0),
+      outputTokens: Number(data.usage?.completion_tokens ?? 0),
+    };
+  } finally {
+    clearTimeout(timer);
   }
-
-  const data = (await res.json()) as any;
-  const text = data.choices?.[0]?.message?.content?.trim();
-  if (!text) throw new Error('OpenRouter returned empty completion');
-  return {
-    text,
-    promptTokens: Number(data.usage?.prompt_tokens ?? 0),
-    outputTokens: Number(data.usage?.completion_tokens ?? 0),
-  };
 }
 
 export interface CoArenaModelInfo {
@@ -288,46 +321,63 @@ async function callCoArena(
   userPrompt: string
 ) {
   const baseUrl = (env.COARENA_BASE_URL || 'https://coarena.ai/api/v1').replace(/\/+$/, '');
-  const res = await fetch(`${baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: model || 'ergo-1-0',
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
-      ],
-      temperature: 0.4,
-      max_tokens: 2048,
-    }),
-    signal: AbortSignal.timeout(25000),
-  });
+  const TIMEOUT_MS = 12000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const res = await Promise.race([
+      fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: model || 'ergo-1-0',
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+          temperature: 0.4,
+          max_tokens: 1024,
+        }),
+        signal: controller.signal,
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(`CoArena timeout (${TIMEOUT_MS}ms)`)), TIMEOUT_MS)
+      ),
+    ]);
 
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`CoArena HTTP ${res.status}: ${errText.slice(0, 200)}`);
-  }
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`CoArena HTTP ${res.status}: ${errText.slice(0, 200)}`);
+    }
 
-  const data = (await res.json()) as any;
-  const rawContent = data.choices?.[0]?.message?.content;
-  const text = (
-    typeof rawContent === 'string'
-      ? rawContent
-      : Array.isArray(rawContent)
+    const data = (await Promise.race([
+      res.json(),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(`CoArena body timeout (${TIMEOUT_MS}ms)`)), TIMEOUT_MS)
+      ),
+    ])) as any;
+    const rawContent = data.choices?.[0]?.message?.content;
+    const text = (
+      typeof rawContent === 'string'
         ? rawContent
-            .map((part: any) => (typeof part === 'string' ? part : part?.text || ''))
-            .join('')
-        : ''
-  ).trim();
-  if (!text) throw new Error('CoArena returned empty completion');
-  return {
-    text,
-    promptTokens: Number(data.usage?.prompt_tokens ?? 0),
-    outputTokens: Number(data.usage?.completion_tokens ?? 0),
-  };
+        : Array.isArray(rawContent)
+          ? rawContent
+              .map((part: any) => (typeof part === 'string' ? part : part?.text || ''))
+              .join('')
+          : ''
+    ).trim();
+    if (!text) throw new Error('CoArena returned empty completion');
+    return {
+      text,
+      promptTokens: Number(data.usage?.prompt_tokens ?? 0),
+      outputTokens: Number(data.usage?.completion_tokens ?? 0),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function decryptSafe(encrypted?: string | null): string {
@@ -350,10 +400,10 @@ export async function generateWithConfiguredLLM(
   const primaryModel =
     req.model ||
     (primaryProvider === 'OPENROUTER'
-      ? 'google/gemini-2.0-flash-exp:free'
+      ? 'openai/gpt-4o-mini'
       : primaryProvider === 'COARENA'
         ? 'ergo-1-0'
-        : env.GEMINI_MODEL);
+        : env.GEMINI_MODEL || 'gemini-3.1-flash-lite');
 
   const geminiKey = decryptSafe(req.geminiApiKey) || env.GEMINI_API_KEY?.trim() || '';
   const openRouterKey = decryptSafe(req.openRouterApiKey) || process.env.OPENROUTER_API_KEY?.trim() || '';
@@ -364,6 +414,11 @@ export async function generateWithConfiguredLLM(
     '';
 
   const attempt = async (provider: string, model: string, usedFallback: boolean) => {
+    const cooldown = providerCooldownUntil.get(provider);
+    if (cooldown && Date.now() < cooldown.until) {
+      return null;
+    }
+
     const t0 = Date.now();
     try {
       let res: { text: string; promptTokens: number; outputTokens: number };
@@ -378,6 +433,7 @@ export async function generateWithConfiguredLLM(
         res = await callGemini(geminiKey, model, req.systemPrompt, req.userPrompt);
       }
 
+      providerCooldownUntil.delete(provider);
       const latencyMs = Date.now() - t0;
       await prisma.lLMUsageLog
         .create({
@@ -396,6 +452,16 @@ export async function generateWithConfiguredLLM(
 
       return { text: res.text, provider, model, latencyMs, usedFallback };
     } catch (err: any) {
+      const errMsg = String(err?.message || 'LLM error');
+      if (/\b(503|maintenance_mode|502|504|service unavailable|429|RESOURCE_EXHAUSTED|quota)\b/i.test(errMsg)) {
+        const cooldownMs = /\b(429|RESOURCE_EXHAUSTED|quota)\b/i.test(errMsg)
+          ? 90 * 1000
+          : CIRCUIT_BREAKER_MS;
+        providerCooldownUntil.set(provider, {
+          until: Date.now() + cooldownMs,
+          reason: errMsg.slice(0, 140),
+        });
+      }
       await prisma.lLMUsageLog
         .create({
           data: {
@@ -404,7 +470,7 @@ export async function generateWithConfiguredLLM(
             model,
             latencyMs: Date.now() - t0,
             success: false,
-            errorMessage: err?.message?.slice(0, 300) || 'LLM error',
+            errorMessage: errMsg.slice(0, 300),
             usedFallback,
           },
         })
@@ -413,19 +479,41 @@ export async function generateWithConfiguredLLM(
     }
   };
 
-  try {
-    const primary = await attempt(primaryProvider, primaryModel, false);
-    if (primary) return primary;
-  } catch (err) {
-    console.warn(`[LLMProvider] Primary ${primaryProvider}/${primaryModel} failed:`, err);
-  }
+  // Build ordered resilient cascade: primary -> explicit fallback -> any other configured provider key
+  const candidates: { provider: string; model: string; usedFallback: boolean }[] = [
+    { provider: primaryProvider, model: primaryModel, usedFallback: false },
+  ];
 
   if (req.fallbackProvider && req.fallbackModel) {
+    candidates.push({
+      provider: req.fallbackProvider.toUpperCase(),
+      model: req.fallbackModel,
+      usedFallback: true,
+    });
+  }
+
+  const autoResilienceOrder: { provider: string; model: string; hasKey: boolean }[] = [
+    { provider: 'GEMINI', model: 'gemini-3.1-flash-lite', hasKey: Boolean(geminiKey) },
+    { provider: 'OPENROUTER', model: 'openai/gpt-4o-mini', hasKey: Boolean(openRouterKey) },
+    { provider: 'COARENA', model: 'ergo-1-0', hasKey: Boolean(coArenaKey) },
+  ];
+
+  for (const alt of autoResilienceOrder) {
+    if (!alt.hasKey) continue;
+    if (!candidates.some((c) => c.provider === alt.provider)) {
+      candidates.push({ provider: alt.provider, model: alt.model, usedFallback: true });
+    }
+  }
+
+  for (const cand of candidates) {
     try {
-      const fb = await attempt(req.fallbackProvider.toUpperCase(), req.fallbackModel, true);
-      if (fb) return fb;
-    } catch (fbErr) {
-      console.warn('[LLMProvider] Fallback also failed:', fbErr);
+      const res = await attempt(cand.provider, cand.model, cand.usedFallback);
+      if (res) return res;
+    } catch (err) {
+      console.warn(
+        `[LLMProvider] ${cand.usedFallback ? 'Fallback' : 'Primary'} ${cand.provider}/${cand.model} failed:`,
+        (err as any)?.message || err
+      );
     }
   }
 

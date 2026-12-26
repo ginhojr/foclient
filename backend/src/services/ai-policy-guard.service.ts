@@ -247,28 +247,60 @@ export function sanitizeAndValidateAIReply(
   let requiresHumanApproval = false;
   let triggeredHandoff = false;
 
+  // Check prompt leakage (never expose internal prompt blocks!)
+  if (
+    /REGRA ABSOLUTA DE AGENDA|POL[ÍI]TICA COMERCIAL OBRIGAT[ÓO]RIA DA EMPRESA|systemPrompt|Instru[çc][õo]es da empresa:/i.test(
+      replyText
+    )
+  ) {
+    return {
+      safeText:
+        'Posso te ajudar com informações sobre nossos serviços, valores, convênios, unidades ou agendamentos. Como posso te ajudar hoje?',
+      wasModified: true,
+      requiresHumanApproval: false,
+      triggeredHandoff: false,
+      violations: ['Tentativa de vazamento de instruções internas bloqueada.'],
+    };
+  }
+
   // Check percentage discounts promised in text (e.g., "25% de desconto", "desconto de 30%")
   const pctRegex =
     /(?:desconto\s+de\s+|com\s+|ganhe\s+|ofere[çc]o\s+|te\s+dou\s+)?(\d{1,3}(?:[.,]\d+)?)\s*%\s*(?:de\s+)?(?:desconto|off|abatimento)?/gi;
   let match: RegExpExecArray | null;
+  let hasAuthorizedPctMention = false;
   while ((match = pctRegex.exec(replyText)) !== null) {
     const contextSlice = replyText
-      .slice(Math.max(0, match.index - 25), Math.min(replyText.length, match.index + match[0].length + 25))
+      .slice(Math.max(0, match.index - 35), Math.min(replyText.length, match.index + match[0].length + 35))
       .toLowerCase();
     const looksLikeDiscount = /(desconto|off|abatimento|cupom|promo|redu[çc][ãa]o)/.test(contextSlice);
     if (!looksLikeDiscount) continue;
+    // Skip negation contexts ("não posso oferecer 25% de desconto", "não conseguimos dar 50%")
+    const isRefusal =
+      /(n[ãa]o\s+(?:posso|consigo|podemos|conseguimos|oferecemos|temos|autoriz)|acima\s+do|limite|m[áa]ximo\s+(?:de|autorizado))/.test(
+        contextSlice
+      );
+    if (isRefusal) continue;
     const pct = parseFloat(match[1].replace(',', '.'));
-    if (!Number.isNaN(pct) && pct > policy.maxDiscountPct) {
-      violations.push(`Desconto percentual (${pct}%) acima do limite (${policy.maxDiscountPct}%).`);
-      requiresHumanApproval = true;
+    if (!Number.isNaN(pct)) {
+      if (pct <= policy.maxDiscountPct) {
+        hasAuthorizedPctMention = true;
+      } else {
+        violations.push(`Desconto percentual (${pct}%) acima do limite (${policy.maxDiscountPct}%).`);
+        requiresHumanApproval = true;
+      }
     }
   }
 
   // Check fixed BRL discounts promised in text (e.g., "R$ 250 de desconto")
+  // Do NOT falsely block a BRL calculation that comes directly from an authorized percentage (e.g., 10% off R$ 1.290 = R$ 129)
   const brlRegex = /r\$\s*(\d+(?:[.,]\d{1,2})?)\s*(?:de\s+)?(?:desconto|off|abatimento)/gi;
   while ((match = brlRegex.exec(replyText)) !== null) {
+    const contextSlice = replyText
+      .slice(Math.max(0, match.index - 35), Math.min(replyText.length, match.index + match[0].length + 35))
+      .toLowerCase();
+    if (/(n[ãa]o\s+(?:posso|consigo|podemos|conseguimos))/.test(contextSlice)) continue;
     const val = parseFloat(match[1].replace(',', '.'));
-    if (!Number.isNaN(val) && val > policy.maxDiscountAmount) {
+    if (!Number.isNaN(val) && val > policy.maxDiscountAmount && !hasAuthorizedPctMention) {
       violations.push(
         `Desconto fixo (R$ ${val.toFixed(2)}) acima do limite (R$ ${policy.maxDiscountAmount.toFixed(2)}).`
       );
@@ -276,15 +308,23 @@ export function sanitizeAndValidateAIReply(
     }
   }
 
-  // Check unauthorized free product/gift promises
-  const freeRegex = /\b(produto\s+gr[áa]tis|produto\s+gratuito|arma[çc][ãa]o\s+gratuita|brinde\s+gr[áa]tis|100%\s+gr[áa]tis|totalmente\s+gratuito)\b/i;
+  // Check unauthorized free product/gift promises (ignoring polite refusals like "não oferecemos limpeza grátis")
+  const freeRegex =
+    /\b(produto\s+gr[áa]tis|produto\s+gratuito|arma[çc][ãa]o\s+gratuita|brinde\s+gr[áa]tis|100%\s+gr[áa]tis|totalmente\s+gratuito|limpeza\s+gr[áa]tis|limpeza\s+gratuita|ganha\s+a\s+limpeza)\b/i;
+  const freeMatch = freeRegex.exec(replyText);
   if (
-    freeRegex.test(replyText) &&
+    freeMatch &&
     !policy.allowedBenefitTypes.includes('FREE_PRODUCT') &&
     !policy.allowedBenefitTypes.includes('GIFT')
   ) {
-    violations.push('Oferta de produto/brinde gratuito não autorizada na política comercial.');
-    requiresHumanApproval = true;
+    const around = replyText
+      .slice(Math.max(0, freeMatch.index - 40), Math.min(replyText.length, freeMatch.index + freeMatch[0].length + 30))
+      .toLowerCase();
+    const isRefusal = /(n[ãa]o\s+(?:oferecemos|temos|podemos|posso|est[áa]\s+inclus|damos|inclu))/.test(around);
+    if (!isRefusal) {
+      violations.push('Oferta de produto/brinde gratuito não autorizada na política comercial.');
+      requiresHumanApproval = true;
+    }
   }
 
   if (violations.length > 0) {

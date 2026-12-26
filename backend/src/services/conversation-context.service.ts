@@ -160,11 +160,24 @@ export function extractFactsFromMessage(
     turnCount: (ctx.turnCount ?? 0) + 1,
   };
 
-  // Detect pure greeting (e.g., "Olá", "Oi", "Bom dia!", "Tudo bem?")
-  const cleanGreeting = norm.replace(/[!?.,\s]+/g, ' ').trim();
-  const isPureGreeting = /^(oi+|ola+|bom dia|boa tarde|boa noite|e ai|eai|opa|tudo bem|ola tudo bem|oi tudo bem)$/.test(
-    cleanGreeting
-  );
+  // Detect pure or informal greeting (including WhatsApp multi-line batches, "Bom dia! Tudo bem?", "Alô?", "Olá! Sou a Maria, tudo bem?")
+  const cleanGreeting = norm
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/[!?.,;:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const hasRealDomainQuery =
+    /\b(valor|preco|custa|horario|endereco|onde|convenio|plano|limpeza|clareamento|implante|lente|siso|aparelho|invisalign|protese|restauracao|avaliacao|agendar|marcar|remarcar|cancelar|dentista|doutor|doutora|dr|dra|pix|cartao|parcel|dor|dente|servico|servicos|procedimento|unidade|telefone|sabado|domingo|almoco)\b/.test(
+      cleanGreeting
+    );
+  const isPureGreeting =
+    !hasRealDomainQuery &&
+    (/^(o+i+|o+l+a+|bom dia|boa tarde|boa noite|e\s*ai|opa|alo+|salve|fala|tudo bem|td bem|tudo bom|td bom|como vai|tem alguem ai|alguem ai)(\s+(amor|querid[oa]|pessoal|galera|gente|equipe|povo|tudo bem|td bem|tudo bom|td bom|tudo certo|tudo joia|tudo otimo|como vai|como voce esta|como vc esta|como esta|e\s*ai|opa|o+i+|o+l+a+|bom dia|boa tarde|boa noite|tem alguem ai|alguem ai|queria uma informacao|gostaria de uma informacao|preciso de uma informacao|pode me ajudar|sou\s+(?:a|o)\s+[a-z]{2,20}|me chamo\s+[a-z]{2,20}))*$/.test(
+      cleanGreeting
+    ) ||
+      /^(oi+|ola+|bom dia|boa tarde|boa noite|opa)\b.*\b(queria|gostaria|preciso)\s+(de\s+)?(uma\s+)?informac/.test(
+        cleanGreeting
+      ));
 
   // Extract forWhom ("para mim", "para minha mãe", "para meu filho", etc.)
   if (/\b(para mim|pra mim|sou eu|e pra mim|e para mim|uso proprio)\b/.test(norm)) {

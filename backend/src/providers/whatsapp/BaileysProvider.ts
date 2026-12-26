@@ -961,7 +961,9 @@ export class BaileysProvider implements IWhatsAppProvider {
     if (!conv || conv.status !== 'BOT') return;
 
     const combinedUserMessage = messages.join('\n').trim();
-    const history = conv.messages.slice(-10).map((m) => ({
+    // Exclude the trailing messages that belong to the current incoming batch so the LLM doesn't see the latest prompt duplicated
+    const priorMessages = conv.messages.slice(0, Math.max(0, conv.messages.length - messages.length));
+    const history = priorMessages.slice(-10).map((m) => ({
       sender: m.senderName,
       content: m.content,
     }));

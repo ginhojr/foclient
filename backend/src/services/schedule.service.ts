@@ -268,46 +268,14 @@ export async function ensureTenantScheduleDefaults(tenantId: string): Promise<{
   professionals: ProfessionalWithUnitSchedules[];
   services: ScheduleService[];
 }> {
-  let config: ScheduleConfig;
-  try {
-    config = await prisma.scheduleConfig.upsert({
-      where: { tenantId },
-      update: {},
-      create: {
-        tenantId,
-        timezone: 'America/Sao_Paulo',
-        businessHours: DEFAULT_BUSINESS_HOURS as unknown as Prisma.InputJsonValue,
-        minAdvanceMinutes: 30,
-        slotIntervalMinutes: 30,
-        bufferMinutes: 10,
-        maxConcurrentPerSlot: 1,
-        allowAiBooking: true,
-        allowAiReschedule: true,
-        allowAiCancel: true,
-        requireCancelAdvanceMinutes: 60,
-        reminderHoursBefore: [24, 2],
-        reminderMinutesBefore: [1440, 120],
-        sendConfirmationWhatsapp: true,
-        sendRescheduleWhatsapp: true,
-        sendCancelWhatsapp: true,
-      },
-    });
-  } catch (err: any) {
-    if (err?.code === 'P2002') {
-      config = await prisma.scheduleConfig.findUniqueOrThrow({ where: { tenantId } });
-    } else {
-      throw err;
-    }
-  }
-
-  const tenant = await prisma.tenant.findUnique({
-    where: { id: tenantId },
-    select: { segment: true, whatsappNumber: true, onboardingCompleted: true },
-  });
-
-  // While a brand-new tenant has not completed onboarding yet, never pollute its DB with demo defaults
-  if (tenant && tenant.onboardingCompleted === false) {
-    const [units, professionals, services] = await Promise.all([
+  // Fast path: 1 single parallel read roundtrip with ZERO write locks for already-bootstrapped tenants
+  const [existingConfig, tenant, existingUnits, existingProfessionals, existingServices] =
+    await Promise.all([
+      prisma.scheduleConfig.findUnique({ where: { tenantId } }),
+      prisma.tenant.findUnique({
+        where: { id: tenantId },
+        select: { segment: true, whatsappNumber: true, onboardingCompleted: true },
+      }),
       prisma.unit.findMany({ where: { tenantId, isActive: true }, orderBy: { createdAt: 'asc' } }),
       prisma.professional.findMany({
         where: { tenantId, isActive: true },
@@ -319,13 +287,67 @@ export async function ensureTenantScheduleDefaults(tenantId: string): Promise<{
         orderBy: { createdAt: 'asc' },
       }),
     ]);
-    return { config, units, professionals, services };
+
+  if (
+    existingConfig &&
+    (tenant?.onboardingCompleted === false ||
+      (existingUnits.length > 0 && existingProfessionals.length > 0 && existingServices.length > 0))
+  ) {
+    return {
+      config: existingConfig,
+      units: existingUnits,
+      professionals: existingProfessionals,
+      services: existingServices,
+    };
   }
 
-  let units = await prisma.unit.findMany({
-    where: { tenantId, isActive: true },
-    orderBy: { createdAt: 'asc' },
-  });
+  let config: ScheduleConfig;
+  if (existingConfig) {
+    config = existingConfig;
+  } else {
+    try {
+      config = await prisma.scheduleConfig.upsert({
+        where: { tenantId },
+        update: {},
+        create: {
+          tenantId,
+          timezone: 'America/Sao_Paulo',
+          businessHours: DEFAULT_BUSINESS_HOURS as unknown as Prisma.InputJsonValue,
+          minAdvanceMinutes: 30,
+          slotIntervalMinutes: 30,
+          bufferMinutes: 10,
+          maxConcurrentPerSlot: 1,
+          allowAiBooking: true,
+          allowAiReschedule: true,
+          allowAiCancel: true,
+          requireCancelAdvanceMinutes: 60,
+          reminderHoursBefore: [24, 2],
+          reminderMinutesBefore: [1440, 120],
+          sendConfirmationWhatsapp: true,
+          sendRescheduleWhatsapp: true,
+          sendCancelWhatsapp: true,
+        },
+      });
+    } catch (err: any) {
+      if (err?.code === 'P2002') {
+        config = await prisma.scheduleConfig.findUniqueOrThrow({ where: { tenantId } });
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  // While a brand-new tenant has not completed onboarding yet, never pollute its DB with demo defaults
+  if (tenant && tenant.onboardingCompleted === false) {
+    return {
+      config,
+      units: existingUnits,
+      professionals: existingProfessionals,
+      services: existingServices,
+    };
+  }
+
+  let units = existingUnits;
 
   if (units.length === 0) {
     const isOdonto = (tenant?.segment || '').toLowerCase().includes('odonto');
@@ -570,9 +592,8 @@ export async function getAvailableSlots(params: {
   bufferMinutes: number;
   slots: AvailabilitySlot[];
 }> {
-  const { config } = await ensureTenantScheduleDefaults(params.tenantId);
-
-  const [service, professional, unit] = await Promise.all([
+  const [existingConfig, service, professional, unit] = await Promise.all([
+    prisma.scheduleConfig.findUnique({ where: { tenantId: params.tenantId } }),
     params.serviceId
       ? prisma.scheduleService.findFirst({
           where: { id: params.serviceId, tenantId: params.tenantId },
@@ -590,6 +611,7 @@ export async function getAvailableSlots(params: {
         })
       : Promise.resolve(null),
   ]);
+  const config = existingConfig ?? (await ensureTenantScheduleDefaults(params.tenantId)).config;
 
   const durationMinutes = params.durationMinutes ?? service?.durationMinutes ?? 45;
   const bufferMinutes = service?.bufferMinutes ?? config.bufferMinutes ?? 10;
@@ -729,6 +751,188 @@ export async function getAvailableSlots(params: {
   };
 }
 
+/**
+ * High-performance batched multi-day availability lookup.
+ * Fetches config/resources in 1 roundtrip and ALL blocks+appointments across the entire window
+ * in 1 roundtrip (2 DB roundtrips total instead of up to 80 sequential roundtrips!).
+ */
+export async function findNextAvailableDates(params: {
+  tenantId: string;
+  startFromDateStr?: string;
+  serviceId?: string | null;
+  durationMinutes?: number;
+  professionalId?: string | null;
+  unitId?: string | null;
+  maxDates?: number;
+  maxSlotsPerDay?: number;
+  maxHorizonDays?: number;
+  ignoreMinAdvance?: boolean;
+}): Promise<{ dateStr: string; slots: AvailabilitySlot[] }[]> {
+  const maxDates = params.maxDates ?? 3;
+  const maxSlotsPerDay = params.maxSlotsPerDay ?? 4;
+  const maxHorizonDays = params.maxHorizonDays ?? 14;
+
+  const [existingConfig, service, professional, unit] = await Promise.all([
+    prisma.scheduleConfig.findUnique({ where: { tenantId: params.tenantId } }),
+    params.serviceId
+      ? prisma.scheduleService.findFirst({
+          where: { id: params.serviceId, tenantId: params.tenantId },
+        })
+      : Promise.resolve(null),
+    params.professionalId
+      ? prisma.professional.findFirst({
+          where: { id: params.professionalId, tenantId: params.tenantId },
+          include: { unitSchedules: { where: { isActive: true }, include: { unit: true } } },
+        })
+      : Promise.resolve(null),
+    params.unitId
+      ? prisma.unit.findFirst({
+          where: { id: params.unitId, tenantId: params.tenantId },
+        })
+      : Promise.resolve(null),
+  ]);
+  const config = existingConfig ?? (await ensureTenantScheduleDefaults(params.tenantId)).config;
+
+  const effectiveUnit =
+    unit ??
+    (professional?.unitSchedules?.[0]?.unit ?? null) ??
+    (professional?.unitId
+      ? await prisma.unit.findFirst({ where: { id: professional.unitId, tenantId: params.tenantId } })
+      : await prisma.unit.findFirst({
+          where: { tenantId: params.tenantId, isActive: true },
+          orderBy: { createdAt: 'asc' },
+        }));
+
+  const durationMinutes = params.durationMinutes ?? service?.durationMinutes ?? 45;
+  const bufferMinutes = service?.bufferMinutes ?? config.bufferMinutes ?? 10;
+  const totalOccupiedMinutes = durationMinutes + bufferMinutes;
+  const slotStep = Math.max(10, config.slotIntervalMinutes || 30);
+  const maxConcurrent = professional
+    ? Math.max(1, professional.maxConcurrent)
+    : Math.max(1, config.maxConcurrentPerSlot);
+
+  const todayParts = getBrazilDateParts(new Date());
+  const startDateStr = params.startFromDateStr || todayParts.dateStr;
+  const baseMidday = buildBrazilDateTime(startDateStr, '12:00');
+
+  const candidateDates: string[] = [];
+  for (let offset = 0; offset < maxHorizonDays; offset++) {
+    const probe = new Date(baseMidday.getTime() + offset * 86400000);
+    candidateDates.push(getBrazilDateParts(probe).dateStr);
+  }
+
+  const windowStart = buildBrazilDateTime(candidateDates[0], '00:00');
+  const windowEnd = buildBrazilDateTime(candidateDates[candidateDates.length - 1], '23:59');
+
+  const [blocks, appointments] = await Promise.all([
+    prisma.scheduleBlock.findMany({
+      where: {
+        tenantId: params.tenantId,
+        startAt: { lte: windowEnd },
+        endAt: { gte: windowStart },
+        AND: [
+          params.professionalId
+            ? { OR: [{ professionalId: null }, { professionalId: params.professionalId }] }
+            : { professionalId: null },
+          params.unitId
+            ? { OR: [{ unitId: null }, { unitId: params.unitId }] }
+            : { unitId: null },
+        ],
+      },
+    }),
+    prisma.appointment.findMany({
+      where: {
+        tenantId: params.tenantId,
+        deletedAt: null,
+        status: { notIn: ['CANCELLED', 'NO_SHOW'] },
+        startAt: { lt: windowEnd },
+        endAt: { gt: windowStart },
+        ...(params.professionalId ? { professionalId: params.professionalId } : {}),
+        ...(params.unitId && !params.professionalId ? { unitId: params.unitId } : {}),
+      },
+      include: { service: true },
+    }),
+  ]);
+
+  const nowMs = Date.now();
+  const minAdvanceMs = params.ignoreMinAdvance
+    ? 0
+    : Math.max(0, config.minAdvanceMinutes) * 60 * 1000;
+
+  const results: { dateStr: string; slots: AvailabilitySlot[] }[] = [];
+
+  for (const dateStr of candidateDates) {
+    if (results.length >= maxDates) break;
+
+    const dayStart = buildBrazilDateTime(dateStr, '00:00');
+    const dayEnd = buildBrazilDateTime(dateStr, '23:59');
+    const { dayOfWeek } = getBrazilDateParts(dayStart);
+
+    const dayHours = getEffectiveDayHours(
+      config,
+      professional,
+      dayOfWeek,
+      service,
+      effectiveUnit,
+      dateStr
+    );
+    if (!dayHours.enabled) continue;
+
+    const openMin = parseHHMMToMinutes(dayHours.open);
+    const closeMin = parseHHMMToMinutes(dayHours.close);
+    const breakStartMin = dayHours.breakStart ? parseHHMMToMinutes(dayHours.breakStart) : null;
+    const breakEndMin = dayHours.breakEnd ? parseHHMMToMinutes(dayHours.breakEnd) : null;
+
+    const dayBlocks = blocks.filter(
+      (b) => b.startAt.getTime() <= dayEnd.getTime() && b.endAt.getTime() >= dayStart.getTime()
+    );
+    const dayAppts = appointments.filter(
+      (a) => a.startAt.getTime() < dayEnd.getTime() && a.endAt.getTime() > dayStart.getTime()
+    );
+
+    const daySlots: AvailabilitySlot[] = [];
+    for (let m = openMin; m + durationMinutes <= closeMin; m += slotStep) {
+      const slotEndMin = m + durationMinutes;
+      if (breakStartMin !== null && breakEndMin !== null) {
+        if (m < breakEndMin && slotEndMin > breakStartMin) continue;
+      }
+
+      const hh = String(Math.floor(m / 60)).padStart(2, '0');
+      const mm = String(m % 60).padStart(2, '0');
+      const startAt = buildBrazilDateTime(dateStr, `${hh}:${mm}`);
+      if (startAt.getTime() < nowMs + minAdvanceMs) continue;
+
+      const endAt = new Date(startAt.getTime() + durationMinutes * 60 * 1000);
+      const endWithBuffer = new Date(startAt.getTime() + totalOccupiedMinutes * 60 * 1000);
+
+      if (dayBlocks.some((b) => startAt.getTime() < b.endAt.getTime() && endAt.getTime() > b.startAt.getTime())) {
+        continue;
+      }
+
+      const overlappingCount = dayAppts.filter((appt) => {
+        const apptBuffer = appt.service?.bufferMinutes ?? config.bufferMinutes ?? 0;
+        const apptEndWithBuffer = appt.endAt.getTime() + apptBuffer * 60 * 1000;
+        return startAt.getTime() < apptEndWithBuffer && endWithBuffer.getTime() > appt.startAt.getTime();
+      }).length;
+
+      if (overlappingCount < maxConcurrent) {
+        daySlots.push({
+          startAt: startAt.toISOString(),
+          endAt: endAt.toISOString(),
+          label: `${hh}:${mm}`,
+        });
+        if (daySlots.length >= maxSlotsPerDay) break;
+      }
+    }
+
+    if (daySlots.length > 0) {
+      results.push({ dateStr, slots: daySlots });
+    }
+  }
+
+  return results;
+}
+
 export async function findAlternativeSlots(params: {
   tenantId: string;
   aroundDate: Date;
@@ -739,22 +943,23 @@ export async function findAlternativeSlots(params: {
   limit?: number;
 }): Promise<AvailabilitySlot[]> {
   const limit = params.limit ?? 4;
+  const { dateStr } = getBrazilDateParts(params.aroundDate);
+  const dates = await findNextAvailableDates({
+    tenantId: params.tenantId,
+    startFromDateStr: dateStr,
+    serviceId: params.serviceId,
+    durationMinutes: params.durationMinutes,
+    professionalId: params.professionalId,
+    unitId: params.unitId,
+    maxDates: 5,
+    maxSlotsPerDay: limit,
+    maxHorizonDays: 6,
+  });
   const collected: AvailabilitySlot[] = [];
-
-  for (let dayOffset = 0; dayOffset < 5 && collected.length < limit; dayOffset++) {
-    const probe = new Date(params.aroundDate.getTime() + dayOffset * 24 * 60 * 60 * 1000);
-    const { dateStr } = getBrazilDateParts(probe);
-    const avail = await getAvailableSlots({
-      tenantId: params.tenantId,
-      date: dateStr,
-      serviceId: params.serviceId,
-      durationMinutes: params.durationMinutes,
-      professionalId: params.professionalId,
-      unitId: params.unitId,
-    });
-    for (const s of avail.slots) {
+  for (const d of dates) {
+    for (const s of d.slots) {
       collected.push(s);
-      if (collected.length >= limit) break;
+      if (collected.length >= limit) return collected;
     }
   }
   return collected;
@@ -855,43 +1060,43 @@ async function validateSlotInsideTx(
   const lockKey = `foclient:sched:${tenantId}:${professional?.id ?? unitId ?? 'global'}:${startParts.dateStr}`;
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
 
-  // Check holidays & blocks
-  const blockConflict = await tx.scheduleBlock.findFirst({
-    where: {
-      tenantId,
-      startAt: { lt: endAt },
-      endAt: { gt: startAt },
-      AND: [
-        professional
-          ? { OR: [{ professionalId: null }, { professionalId: professional.id }] }
-          : { professionalId: null },
-        unitId ? { OR: [{ unitId: null }, { unitId }] } : { unitId: null },
-      ],
-    },
-  });
+  // Check holidays/blocks and overlapping active appointments in parallel inside tx
+  const dayStart = buildBrazilDateTime(startParts.dateStr, '00:00');
+  const dayEnd = buildBrazilDateTime(startParts.dateStr, '23:59');
+  const [blockConflict, existingAppts] = await Promise.all([
+    tx.scheduleBlock.findFirst({
+      where: {
+        tenantId,
+        startAt: { lt: endAt },
+        endAt: { gt: startAt },
+        AND: [
+          professional
+            ? { OR: [{ professionalId: null }, { professionalId: professional.id }] }
+            : { professionalId: null },
+          unitId ? { OR: [{ unitId: null }, { unitId }] } : { unitId: null },
+        ],
+      },
+    }),
+    tx.appointment.findMany({
+      where: {
+        tenantId,
+        deletedAt: null,
+        status: { notIn: ['CANCELLED', 'NO_SHOW'] },
+        startAt: { lt: dayEnd },
+        endAt: { gt: dayStart },
+        ...(excludeAppointmentId ? { id: { not: excludeAppointmentId } } : {}),
+        ...(professional ? { professionalId: professional.id } : {}),
+        ...(!professional && unitId ? { unitId } : {}),
+      },
+      include: { service: true },
+    }),
+  ]);
 
   if (blockConflict) {
     throw new ScheduleConflictError(
       `Horário indisponível devido ao bloqueio "${blockConflict.title}".`
     );
   }
-
-  // Check overlapping active appointments (including buffer)
-  const dayStart = buildBrazilDateTime(startParts.dateStr, '00:00');
-  const dayEnd = buildBrazilDateTime(startParts.dateStr, '23:59');
-  const existingAppts = await tx.appointment.findMany({
-    where: {
-      tenantId,
-      deletedAt: null,
-      status: { notIn: ['CANCELLED', 'NO_SHOW'] },
-      startAt: { lt: dayEnd },
-      endAt: { gt: dayStart },
-      ...(excludeAppointmentId ? { id: { not: excludeAppointmentId } } : {}),
-      ...(professional ? { professionalId: professional.id } : {}),
-      ...(!professional && unitId ? { unitId } : {}),
-    },
-    include: { service: true },
-  });
 
   const endWithBufferMs = endAt.getTime() + bufferMinutes * 60 * 1000;
   const conflicts = existingAppts.filter((appt) => {
@@ -1142,7 +1347,7 @@ export async function createAppointment(params: {
       });
 
       return appt;
-    });
+    }, { maxWait: 10000, timeout: 20000 });
   } catch (err) {
     if (
       (err instanceof ScheduleConflictError || err instanceof ScheduleValidationError) &&
@@ -1165,46 +1370,41 @@ export async function createAppointment(params: {
     throw err;
   }
 
-  await recordAuditLog({
-    tenantId: params.tenantId,
-    userId: params.actor.userId ?? null,
-    action: 'APPOINTMENT_CREATED',
-    entity: 'appointments',
-    entityId: created.id,
-    metadata: {
-      actorType: params.actor.type,
-      clientName: created.clientName,
-      serviceName: created.serviceName,
-      startAt: created.startAt.toISOString(),
-      origin: created.origin,
-    },
-    ipAddress: params.actor.ipAddress ?? null,
-  });
-
-  // Create unique ServiceProtocol linked to this appointment/client/service/professional
-  let createdProtocol: Awaited<ReturnType<typeof createOrReuseProtocolForAppointment>> | null = null;
-  if (linkedContactId) {
-    try {
-      createdProtocol = await createOrReuseProtocolForAppointment({
-        tenantId: params.tenantId,
-        contactId: linkedContactId,
-        appointmentId: created.id,
-        serviceId: service?.id ?? null,
+  // Run post-commit side effects in parallel (audit, protocol, confirmation notification & reminders)
+  const [, protoResult] = await Promise.allSettled([
+    recordAuditLog({
+      tenantId: params.tenantId,
+      userId: params.actor.userId ?? null,
+      action: 'APPOINTMENT_CREATED',
+      entity: 'appointments',
+      entityId: created.id,
+      metadata: {
+        actorType: params.actor.type,
+        clientName: created.clientName,
         serviceName: created.serviceName,
-        professionalId: professional?.id ?? null,
-        assignedUserId: professional?.userId ?? params.actor.userId ?? null,
-        isInPersonQuote: Boolean(service?.requiresInPersonQuote),
-        quotedAmount: service?.requiresInPersonQuote ? 0 : service?.price ?? 0,
-        notes: params.notes ?? '',
-        actorUserId: params.actor.userId ?? null,
-      });
-    } catch (err) {
-      console.warn('[Schedule] Protocol auto-create warning:', err);
-    }
-  }
-
-  // Schedule reminders + send immediate WhatsApp confirmation
-  await Promise.allSettled([
+        startAt: created.startAt.toISOString(),
+        origin: created.origin,
+      },
+      ipAddress: params.actor.ipAddress ?? null,
+    }),
+    linkedContactId
+      ? createOrReuseProtocolForAppointment({
+          tenantId: params.tenantId,
+          contactId: linkedContactId,
+          appointmentId: created.id,
+          serviceId: service?.id ?? null,
+          serviceName: created.serviceName,
+          professionalId: professional?.id ?? null,
+          assignedUserId: professional?.userId ?? params.actor.userId ?? null,
+          isInPersonQuote: Boolean(service?.requiresInPersonQuote),
+          quotedAmount: service?.requiresInPersonQuote ? 0 : service?.price ?? 0,
+          notes: params.notes ?? '',
+          actorUserId: params.actor.userId ?? null,
+        }).catch((err) => {
+          console.warn('[Schedule] Protocol auto-create warning:', err);
+          return null;
+        })
+      : Promise.resolve(null),
     triggerImmediateAppointmentNotification({
       tenantId: params.tenantId,
       appointment: created,
@@ -1217,6 +1417,7 @@ export async function createAppointment(params: {
       config,
     }),
   ]);
+  const createdProtocol = protoResult.status === 'fulfilled' ? protoResult.value : null;
 
   const dto = {
     ...serializeAppointment(created),
@@ -1396,7 +1597,7 @@ export async function updateAppointment(params: {
       });
 
       return appt;
-    });
+    }, { maxWait: 10000, timeout: 20000 });
   } catch (err) {
     if (
       (err instanceof ScheduleConflictError || err instanceof ScheduleValidationError) &&

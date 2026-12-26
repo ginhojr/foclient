@@ -1248,12 +1248,100 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
                         />
                       </div>
                     </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-indigo-200/50 dark:border-indigo-900/50">
+                      <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(nicheAnswers.acceptsChildren)}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, acceptsChildren: e.target.checked })
+                          }
+                        />
+                        Atende crianças / Odontopediatria
+                      </label>
+                      <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(nicheAnswers.offersOnSiteImaging)}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, offersOnSiteImaging: e.target.checked })
+                          }
+                        />
+                        Faz raio-X / tomografia no local
+                      </label>
+                      <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(nicheAnswers.offersSedation)}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, offersSedation: e.target.checked })
+                          }
+                        />
+                        Oferece sedação / óxido nitroso
+                      </label>
+                      <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={nicheAnswers.acceptsSameDayUrgency !== false}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, acceptsSameDayUrgency: e.target.checked })
+                          }
+                        />
+                        Encaixe de urgência / dor no dia
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Idade mínima atendida (opcional)
+                        </label>
+                        <input
+                          type="text"
+                          value={nicheAnswers.minPatientAge || ''}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, minPatientAge: e.target.value })
+                          }
+                          placeholder="Ex.: A partir de 6 anos / Somente adultos"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Política de avaliação p/ orçamento presencial
+                        </label>
+                        <input
+                          type="text"
+                          value={nicheAnswers.inPersonQuoteEvalPolicy || ''}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, inPersonQuoteEvalPolicy: e.target.value })
+                          }
+                          placeholder="Ex.: Avaliação 3D R$ 250 abatida no tratamento"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Protocolo para gestantes / lactantes
+                        </label>
+                        <input
+                          type="text"
+                          value={nicheAnswers.pregnancyProtocol || ''}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, pregnancyProtocol: e.target.value })
+                          }
+                          placeholder="Ex.: Limpeza liberada no 2º tri; clareamento contraindicado"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                    </div>
                   </div>
                 )}
 
                 {businessNiche === 'ESTETICA' && (
                   <div className="space-y-4 text-xs">
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                       <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
                         <input
                           type="checkbox"
@@ -1277,9 +1365,19 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
                         />
                         Exige avaliação prévia em injetáveis
                       </label>
+                      <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={nicheAnswers.servesMen !== false}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, servesMen: e.target.checked })
+                          }
+                        />
+                        Atende público masculino
+                      </label>
                       <div>
                         <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                          Prazo médio de retoque / manutenção (dias)
+                          Manutenção média (dias)
                         </label>
                         <input
                           type="number"
@@ -1292,7 +1390,55 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
                               defaultMaintenanceDays: Number(e.target.value) || 30,
                             })
                           }
-                          className="w-32 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Política da avaliação estética
+                        </label>
+                        <input
+                          type="text"
+                          value={nicheAnswers.evaluationFeePolicy || ''}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, evaluationFeePolicy: e.target.value })
+                          }
+                          placeholder="Ex.: Cortesia ou R$ 100 abatidos no pacote"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Retoque / revisão pós-procedimento
+                        </label>
+                        <input
+                          type="text"
+                          value={nicheAnswers.retouchIncludedNote || ''}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, retouchIncludedNote: e.target.value })
+                          }
+                          placeholder="Ex.: Revisão de Botox inclusa em 15 dias"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Validade dos pacotes (meses)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={24}
+                          value={nicheAnswers.packageValidityMonths ?? 6}
+                          onChange={(e) =>
+                            setNicheAnswers({
+                              ...nicheAnswers,
+                              packageValidityMonths: Number(e.target.value) || 6,
+                            })
+                          }
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
                         />
                       </div>
                     </div>
@@ -1315,7 +1461,7 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
 
                 {businessNiche === 'OTICA' && (
                   <div className="space-y-4 text-xs">
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
                         <input
                           type="checkbox"
@@ -1326,9 +1472,37 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
                         />
                         Realiza exame de vista / optometria
                       </label>
+                      <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={nicheAnswers.acceptsWhatsAppPrescriptionPhoto !== false}
+                          onChange={(e) =>
+                            setNicheAnswers({
+                              ...nicheAnswers,
+                              acceptsWhatsAppPrescriptionPhoto: e.target.checked,
+                            })
+                          }
+                        />
+                        Aceita foto da receita pelo WhatsApp
+                      </label>
+                      <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={nicheAnswers.mountsInClientFrame !== false}
+                          onChange={(e) =>
+                            setNicheAnswers({
+                              ...nicheAnswers,
+                              mountsInClientFrame: e.target.checked,
+                            })
+                          }
+                        />
+                        Monta lentes na armação do cliente
+                      </label>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                       <div>
                         <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                          Validade padrão da receita (meses)
+                          Validade receita (meses)
                         </label>
                         <input
                           type="number"
@@ -1341,25 +1515,124 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
                               prescriptionValidityMonths: Number(e.target.value) || 12,
                             })
                           }
-                          className="w-32 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
                         />
                       </div>
                       <div>
                         <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                          Prazo médio de entrega (dias úteis)
+                          Visão simples (dias úteis)
                         </label>
                         <input
                           type="number"
                           min={1}
                           max={30}
-                          value={nicheAnswers.deliveryEstimateDays ?? 5}
+                          value={nicheAnswers.simpleLensDays ?? 3}
                           onChange={(e) =>
                             setNicheAnswers({
                               ...nicheAnswers,
+                              simpleLensDays: Number(e.target.value) || 3,
                               deliveryEstimateDays: Number(e.target.value) || 5,
                             })
                           }
-                          className="w-32 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Multifocal (dias úteis)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={30}
+                          value={nicheAnswers.multifocalLensDays ?? 7}
+                          onChange={(e) =>
+                            setNicheAnswers({
+                              ...nicheAnswers,
+                              multifocalLensDays: Number(e.target.value) || 7,
+                            })
+                          }
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Garantia (dias)
+                        </label>
+                        <input
+                          type="number"
+                          min={30}
+                          max={730}
+                          value={nicheAnswers.warrantyDays ?? 90}
+                          onChange={(e) =>
+                            setNicheAnswers({
+                              ...nicheAnswers,
+                              warrantyDays: Number(e.target.value) || 90,
+                            })
+                          }
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Adaptação lente (dias)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={90}
+                          value={nicheAnswers.adaptationPeriodDays ?? 30}
+                          onChange={(e) =>
+                            setNicheAnswers({
+                              ...nicheAnswers,
+                              adaptationPeriodDays: Number(e.target.value) || 30,
+                            })
+                          }
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Entrega / Retirada
+                        </label>
+                        <input
+                          type="text"
+                          value={nicheAnswers.deliveryOptions || ''}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, deliveryOptions: e.target.value })
+                          }
+                          placeholder="Ex.: Retirada na loja, Motoboy SP e Correios"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Marcas e laboratórios parceiros
+                        </label>
+                        <input
+                          type="text"
+                          value={nicheAnswers.brandsAndLabs || ''}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, brandsAndLabs: e.target.value })
+                          }
+                          placeholder="Ex.: Varilux, Zeiss, Hoya, Ray-Ban, Oakley"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Política de troca / garantia estendida
+                        </label>
+                        <input
+                          type="text"
+                          value={nicheAnswers.exchangePolicy || ''}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, exchangePolicy: e.target.value })
+                          }
+                          placeholder="Ex.: 7 dias p/ armação sem uso; lente sob medida não troca"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
                         />
                       </div>
                     </div>
@@ -1401,7 +1674,7 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
 
                 {businessNiche === 'MECANICA' && (
                   <div className="space-y-4 text-xs">
-                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                       <div>
                         <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                           Troca de óleo (meses)
@@ -1456,7 +1729,28 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
                           className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
                         />
                       </div>
-                      <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200 pt-4">
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Validade orçamento (dias)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={60}
+                          value={nicheAnswers.quoteValidityDays ?? 7}
+                          onChange={(e) =>
+                            setNicheAnswers({
+                              ...nicheAnswers,
+                              quoteValidityDays: Number(e.target.value) || 7,
+                            })
+                          }
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                      <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
                         <input
                           type="checkbox"
                           checked={Boolean(nicheAnswers.offersPickupDelivery)}
@@ -1467,9 +1761,115 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
                             })
                           }
                         />
-                        Oferece leva e traz
+                        Leva e traz
+                      </label>
+                      <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(nicheAnswers.hasTowTruck)}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, hasTowTruck: e.target.checked })
+                          }
+                        />
+                        Tem guincho próprio
+                      </label>
+                      <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(nicheAnswers.acceptsClientParts)}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, acceptsClientParts: e.target.checked })
+                          }
+                        />
+                        Aceita peças do cliente
+                      </label>
+                      <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={nicheAnswers.preservesFactoryWarranty !== false}
+                          onChange={(e) =>
+                            setNicheAnswers({
+                              ...nicheAnswers,
+                              preservesFactoryWarranty: e.target.checked,
+                            })
+                          }
+                        />
+                        Carimba manual / NF
+                      </label>
+                      <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(nicheAnswers.acceptsInsurers)}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, acceptsInsurers: e.target.checked })
+                          }
+                        />
+                        Atende seguradoras/frotas
                       </label>
                     </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Origem das peças
+                        </label>
+                        <input
+                          type="text"
+                          value={nicheAnswers.partsOrigin || ''}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, partsOrigin: e.target.value })
+                          }
+                          placeholder="Ex.: Peças originais ou 1ª linha com NF"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Contato do guincho (próprio ou parceiro)
+                        </label>
+                        <input
+                          type="text"
+                          value={nicheAnswers.towTruckContact || ''}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, towTruckContact: e.target.value })
+                          }
+                          placeholder="Ex.: Guincho Parceiro 24h (11) 98888-7777"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Política de diagnóstico / scanner
+                        </label>
+                        <input
+                          type="text"
+                          value={nicheAnswers.diagnosticFeePolicy || ''}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, diagnosticFeePolicy: e.target.value })
+                          }
+                          placeholder="Ex.: R$ 150 (abatido se aprovar o serviço)"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                    </div>
+
+                    {Boolean(nicheAnswers.acceptsInsurers) && (
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Seguradoras / frotas credenciadas
+                        </label>
+                        <input
+                          type="text"
+                          value={nicheAnswers.insurerNames || ''}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, insurerNames: e.target.value })
+                          }
+                          placeholder="Ex.: Porto Seguro, Azul Seguros, Localiza Frotas"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                    )}
+
                     <div>
                       <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                         Tipos de veículos atendidos
@@ -1505,6 +1905,483 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
                     </div>
                   </div>
                 )}
+
+                {businessNiche === 'IMOBILIARIA' && (
+                  <div className="space-y-4 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                      <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={nicheAnswers.operatesSales !== false}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, operatesSales: e.target.checked })
+                          }
+                        />
+                        Compra e Venda
+                      </label>
+                      <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={nicheAnswers.operatesRentals !== false}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, operatesRentals: e.target.checked })
+                          }
+                        />
+                        Locação / Aluguel
+                      </label>
+                      <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(nicheAnswers.operatesLaunches)}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, operatesLaunches: e.target.checked })
+                          }
+                        />
+                        Lançamentos na planta
+                      </label>
+                      <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={nicheAnswers.supportsFgtsAndFinancing !== false}
+                          onChange={(e) =>
+                            setNicheAnswers({
+                              ...nicheAnswers,
+                              supportsFgtsAndFinancing: e.target.checked,
+                            })
+                          }
+                        />
+                        Assessoria FGTS e Financiamento
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                          Tipos de imóveis
+                        </label>
+                        <div className="flex flex-wrap gap-1.5">
+                          {['Apartamentos', 'Casas', 'Coberturas', 'Comercial', 'Terrenos', 'Lançamentos'].map(
+                            (pt) => {
+                              const active =
+                                Array.isArray(nicheAnswers.propertyTypes) &&
+                                nicheAnswers.propertyTypes.includes(pt);
+                              return (
+                                <button
+                                  key={pt}
+                                  type="button"
+                                  onClick={() => toggleNicheChip('propertyTypes', pt)}
+                                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                                    active
+                                      ? 'bg-indigo-600 text-white border-indigo-600'
+                                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {pt}
+                                </button>
+                              );
+                            }
+                          )}
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                          Garantias locatícias aceitas
+                        </label>
+                        <div className="flex flex-wrap gap-1.5">
+                          {['Fiador', 'Caução', 'Seguro-Fiança', 'Título de Capitalização', 'CredPago'].map(
+                            (g) => {
+                              const active =
+                                Array.isArray(nicheAnswers.rentalGuarantees) &&
+                                nicheAnswers.rentalGuarantees.includes(g);
+                              return (
+                                <button
+                                  key={g}
+                                  type="button"
+                                  onClick={() => toggleNicheChip('rentalGuarantees', g)}
+                                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                                    active
+                                      ? 'bg-indigo-600 text-white border-indigo-600'
+                                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {g}
+                                </button>
+                              );
+                            }
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Bairros / regiões de atuação
+                        </label>
+                        <input
+                          type="text"
+                          value={nicheAnswers.servedRegions || ''}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, servedRegions: e.target.value })
+                          }
+                          placeholder="Ex.: Ipanema, Leblon, Barra da Tijuca"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Bancos parceiros p/ financiamento
+                        </label>
+                        <input
+                          type="text"
+                          value={nicheAnswers.partnerBanks || ''}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, partnerBanks: e.target.value })
+                          }
+                          placeholder="Ex.: Caixa, Itaú, Bradesco, Santander"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Regra para visitas
+                        </label>
+                        <input
+                          type="text"
+                          value={nicheAnswers.visitPolicy || ''}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, visitPolicy: e.target.value })
+                          }
+                          placeholder="Ex.: Acompanhada por corretor com agendamento"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Documentação básica exigida (compra / locação)
+                      </label>
+                      <input
+                        type="text"
+                        value={nicheAnswers.requiredDocsNote || ''}
+                        onChange={(e) =>
+                          setNicheAnswers({ ...nicheAnswers, requiredDocsNote: e.target.value })
+                        }
+                        placeholder="Ex.: RG/CNH, CPF, comprovante de residência e renda dos últimos 3 meses"
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {businessNiche === 'OUTROS' && (
+                  <div className="space-y-4 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Áreas de atuação / especialidades
+                        </label>
+                        <input
+                          type="text"
+                          value={nicheAnswers.serviceAreas || ''}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, serviceAreas: e.target.value })
+                          }
+                          placeholder="Ex.: Direito Empresarial, Tributário, Contratos, Consultoria"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Abrangência geográfica
+                        </label>
+                        <input
+                          type="text"
+                          value={nicheAnswers.serviceCoverage || ''}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, serviceCoverage: e.target.value })
+                          }
+                          placeholder="Ex.: Todo o Brasil (online) e São Paulo (presencial)"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                        Modalidades de atendimento
+                      </label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {['Presencial', 'Online / Videoconferência', 'Telefone', 'Visita Técnica'].map(
+                          (mode) => {
+                            const active =
+                              Array.isArray(nicheAnswers.attendanceModes) &&
+                              nicheAnswers.attendanceModes.includes(mode);
+                            return (
+                              <button
+                                key={mode}
+                                type="button"
+                                onClick={() => toggleNicheChip('attendanceModes', mode)}
+                                className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                                  active
+                                    ? 'bg-indigo-600 text-white border-indigo-600'
+                                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                                }`}
+                              >
+                                {mode}
+                              </button>
+                            );
+                          }
+                        )}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Política da 1ª consulta / diagnóstico
+                        </label>
+                        <input
+                          type="text"
+                          value={nicheAnswers.firstConsultationPolicy || ''}
+                          onChange={(e) =>
+                            setNicheAnswers({
+                              ...nicheAnswers,
+                              firstConsultationPolicy: e.target.value,
+                            })
+                          }
+                          placeholder="Ex.: Reunião diagnóstica R$ 350 ou proposta sob consulta"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Documentos / informações recomendadas antes da reunião
+                        </label>
+                        <input
+                          type="text"
+                          value={nicheAnswers.preConsultationDocs || ''}
+                          onChange={(e) =>
+                            setNicheAnswers({ ...nicheAnswers, preConsultationDocs: e.target.value })
+                          }
+                          placeholder="Ex.: Contrato social, resumo da demanda, CNPJ"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Universal Commercial, Payment, Infrastructure & AI Context (All Niches) */}
+                <div className="pt-4 mt-4 border-t border-indigo-200/70 dark:border-indigo-900/60 space-y-3 text-xs">
+                  <div>
+                    <h4 className="font-bold text-slate-800 dark:text-slate-100">
+                      Contexto Comercial, Pagamentos & Estrutura para a IA (WhatsApp)
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Preencha estas regras para a IA responder automaticamente sem precisar acionar um humano.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Formas de pagamento aceitas
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        'Pix',
+                        'Cartão de Crédito',
+                        'Cartão de Débito',
+                        'Dinheiro',
+                        'Boleto Bancário',
+                        'Transferência Bancária',
+                        'Financiamento Bancário',
+                      ].map((pm) => {
+                        const active =
+                          Array.isArray(nicheAnswers.paymentMethods) &&
+                          nicheAnswers.paymentMethods.includes(pm);
+                        return (
+                          <button
+                            key={pm}
+                            type="button"
+                            onClick={() => toggleNicheChip('paymentMethods', pm)}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                              active
+                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {pm}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Desconto à vista Pix (%)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={50}
+                        value={nicheAnswers.pixDiscountPct ?? 0}
+                        onChange={(e) =>
+                          setNicheAnswers({
+                            ...nicheAnswers,
+                            pixDiscountPct: Number(e.target.value) || 0,
+                          })
+                        }
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Parcelamento sem juros (x)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={24}
+                        value={nicheAnswers.maxInstallments ?? 6}
+                        onChange={(e) =>
+                          setNicheAnswers({
+                            ...nicheAnswers,
+                            maxInstallments: Number(e.target.value) || 0,
+                          })
+                        }
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Parcela mínima (R$)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={10}
+                        value={nicheAnswers.minInstallmentAmount ?? 0}
+                        onChange={(e) =>
+                          setNicheAnswers({
+                            ...nicheAnswers,
+                            minInstallmentAmount: Number(e.target.value) || 0,
+                          })
+                        }
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                      />
+                    </div>
+                    <div className="flex flex-col justify-center gap-1.5 pt-3">
+                      <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(nicheAnswers.issuesInvoiceForReimbursement)}
+                          onChange={(e) =>
+                            setNicheAnswers({
+                              ...nicheAnswers,
+                              issuesInvoiceForReimbursement: e.target.checked,
+                            })
+                          }
+                        />
+                        Emite NF / Recibo
+                      </label>
+                      <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(nicheAnswers.requiresBookingDeposit)}
+                          onChange={(e) =>
+                            setNicheAnswers({
+                              ...nicheAnswers,
+                              requiresBookingDeposit: e.target.checked,
+                            })
+                          }
+                        />
+                        Exige sinal p/ agendar
+                      </label>
+                    </div>
+                  </div>
+
+                  {Boolean(nicheAnswers.requiresBookingDeposit) && (
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Regra do sinal para agendamento
+                      </label>
+                      <input
+                        type="text"
+                        value={nicheAnswers.bookingDepositRule || ''}
+                        onChange={(e) =>
+                          setNicheAnswers({ ...nicheAnswers, bookingDepositRule: e.target.value })
+                        }
+                        placeholder="Ex.: Sinal de R$ 50 via Pix abatido do atendimento"
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                      />
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Política de cancelamento / atrasos
+                      </label>
+                      <input
+                        type="text"
+                        value={nicheAnswers.cancellationPolicyNote || ''}
+                        onChange={(e) =>
+                          setNicheAnswers({
+                            ...nicheAnswers,
+                            cancellationPolicyNote: e.target.value,
+                          })
+                        }
+                        placeholder="Ex.: Sem multa com 2h de aviso; tolerância 15 min"
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Estacionamento / referência
+                      </label>
+                      <input
+                        type="text"
+                        value={nicheAnswers.parkingInfo || ''}
+                        onChange={(e) =>
+                          setNicheAnswers({ ...nicheAnswers, parkingInfo: e.target.value })
+                        }
+                        placeholder="Ex.: Manobrista cortesia ou convênio estacionamento ao lado"
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Acessibilidade (elevador / rampa)
+                      </label>
+                      <input
+                        type="text"
+                        value={nicheAnswers.accessibilityInfo || ''}
+                        onChange={(e) =>
+                          setNicheAnswers({ ...nicheAnswers, accessibilityInfo: e.target.value })
+                        }
+                        placeholder="Ex.: Prédio com elevador, rampa e banheiro PCD"
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Orientações extras / FAQ livre para a IA (opcional)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={nicheAnswers.extraFaqForAI || ''}
+                      onChange={(e) =>
+                        setNicheAnswers({ ...nicheAnswers, extraFaqForAI: e.target.value })
+                      }
+                      placeholder="Inclua aqui qualquer detalhe especial que clientes costumam perguntar no WhatsApp..."
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    />
+                  </div>
+                </div>
               </div>
             </div>
           )}

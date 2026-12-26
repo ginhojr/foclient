@@ -7,6 +7,7 @@ import {
   cancelAppointment,
   createAppointment,
   ensureTenantScheduleDefaults,
+  findNextAvailableDates,
   getAvailableSlots,
   listAppointments,
   ScheduleConflictError,
@@ -227,7 +228,13 @@ export function extractTimeFromMessage(normMsg: string): string | null {
     if (normMsg.includes(`${word} e meia`)) {
       return `${String(h).padStart(2, '0')}:30`;
     }
-    if (new RegExp(`\\b(?:as\\s+)?${word}\\s*(?:horas?)?\\b`).test(normMsg)) {
+    // Require an explicit time marker ("às dez", "dez horas", "para as oito") so "oito lentes" or "dez por cento" NEVER match!
+    if (
+      new RegExp(`\\b(?:as|para\\s+as|das|horario\\s+das?)\\s+${word}(?:\\s+horas?)?\\b`).test(
+        normMsg
+      ) ||
+      new RegExp(`\\b${word}\\s+horas?\\b`).test(normMsg)
+    ) {
       return `${String(h).padStart(2, '0')}:00`;
     }
   }
@@ -241,12 +248,68 @@ export function extractTimeFromMessage(normMsg: string): string | null {
     }
   }
 
-  const m2 = normMsg.match(/\b(?:as|para|horario)\s+(\d{1,2})\s*(?:horas?)?\b/);
+  const m2 = normMsg.match(/\b(?:as|para\s+as|horario\s+das?)\s+(\d{1,2})\s*(?:horas?)?\b/);
   if (m2) {
     const h = Number(m2[1]);
     if (h >= 6 && h <= 22) {
       return `${String(h).padStart(2, '0')}:00`;
     }
+  }
+  return null;
+}
+
+const SPOKEN_OPTION_NUMBERS: Record<string, number> = {
+  um: 1,
+  uma: 1,
+  primeiro: 1,
+  primeira: 1,
+  dois: 2,
+  duas: 2,
+  segundo: 2,
+  segunda: 2,
+  tres: 3,
+  terceiro: 3,
+  terceira: 3,
+  quatro: 4,
+  quarto: 4,
+  quarta: 4,
+  cinco: 5,
+  quinto: 5,
+  quinta: 5,
+  seis: 6,
+  sexto: 6,
+  sexta: 6,
+  sete: 7,
+  oito: 8,
+  nove: 9,
+  dez: 10,
+  onze: 11,
+  doze: 12,
+};
+
+/**
+ * Extracts a menu option index from numeric or spoken PT-BR replies
+ * (e.g. "3", "opção 3", "É, número três.", "quero a opção dois").
+ */
+export function extractMenuOptionIndex(normMsg: string): number | null {
+  const clean = normMsg
+    .replace(/[!?.,;:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const digitMatch = clean.match(
+    /^(?:(?:e|eh|ah|olha|oi|sim|quero|pode ser|vou querer|escolho)\s+)*(?:(?:a|o)\s+)?(?:(?:opcao|numero|item)\s+)?(\d{1,2})$/
+  );
+  if (digitMatch) return Number(digitMatch[1]);
+
+  const spokenWords = Object.keys(SPOKEN_OPTION_NUMBERS).join('|');
+  const spokenMatch = clean.match(
+    new RegExp(
+      `^(?:(?:e|eh|ah|olha|oi|sim|quero|pode ser|vou querer|escolho)\\s+)*(?:(?:a|o)\\s+)?(?:(?:opcao|numero|item)\\s+)?(${spokenWords})(?:\\s+(?:opcao|item))?$`
+    )
+  );
+  if (spokenMatch) {
+    return SPOKEN_OPTION_NUMBERS[spokenMatch[1]] ?? null;
   }
   return null;
 }
@@ -268,24 +331,54 @@ export function isReserveIntent(normMsg: string): boolean {
 
 export function isServicesCatalogQuestion(userMessage: string): boolean {
   const norm = normalizeText(userMessage);
+  const clean = norm.replace(/[!?.,;:]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+  // Bare "serviços" / "serviço" / "procedimentos" / "tratamentos"
+  if (/^(ver\s+)?(os\s+)?(servicos?|procedimentos|tratamentos|catalogo|tabela de servicos)$/.test(clean)) {
+    return true;
+  }
+
+  // NEVER hijack questions about a SPECIFIC procedure/specialty, doctor, or clinical indecision!
+  const mentionsSpecificTopicOrDoctor =
+    /\b(lente|lentes|porcelana|clareamento|limpeza|profilaxia|implante|implantes|siso|extracao|aparelho|invisalign|autoligado|protese|protocolo|restauracao|resina|canal|endodont|botox|toxina|harmoniz|drenagem|peeling|preenchimento|odontopediatr|crianca|radiografia|tomografia|sedacao|oleo|filtro|revisao|alinhamento|balanceamento|pneu|pneus|freio|freios|suspensao|scanner|guincho|bateria|embreagem|ar.?condicionado|oculos|armacao|multifocal|optometr|exame\s+de\s+vista|receita|apartamento|cobertura|casa|aluguel|locacao|financiamento|fgts|fiador|caucao|tributario|empresarial|trabalhista|contrato|processo|dr|dra|doutor|doutora|renata|bruno|camila)\b/.test(
+      clean
+    );
+  const isClinicalIndecision = /\b(nao\s+sei\s+qual|nao\s+sei\s+o\s+que)\b/.test(clean);
+  const isPolicyOrWarrantyAsk =
+    /\b(garantia|prazo|politica|pagamento|parcel\w*|desconto|nota\s+fiscal|cancelamento|multa)\b/.test(clean);
+  if (mentionsSpecificTopicOrDoctor || isClinicalIndecision || isPolicyOrWarrantyAsk) {
+    return false;
+  }
+
   return (
-    /\b(quais|qual|que|lista|listar|ver|tem|fazem|outros|outro|mais)\b.*\b(servic\w*|servi\s*os|tratamento\w*|procedimento\w*|exame\w*|lente\w*|produto\w*|opcoes)\b/.test(
-      norm
+    /\b(quais|qual|que|lista|listar|ver|tem|fazem|oferecem|outros|outro|mais)\b.*\b(servic\w*|servi\s*os|tratamentos|procedimentos|especialidades|opcoes)\b/.test(
+      clean
     ) ||
     /\b(saber|conhecer|detalhes?|detalhamento|informac\w*|falar|explicar?|mostr\w*|passa\w*|enviar?|manda\w*|sobre)\b.*\b(servic\w*|servi\s*os|tratamentos|procedimentos|opcoes de servicos?)\b/.test(
-      norm
+      clean
     ) ||
-    /\b(o que voces fazem|servicos disponiveis|servico disponivel|servicos disponivel|quais servicos|quais sao os servicos|quais sao o servicos|outros servicos)\b/.test(
-      norm
+    /\b(o que voces fazem|o que voces oferecem|servicos disponiveis|servico disponivel|servicos disponivel|quais servicos|quais sao os servicos|quais sao o servicos|outros servicos)\b/.test(
+      clean
     )
   );
 }
 
 export function isBusinessHoursOrLocationQuestion(userMessage: string): boolean {
   const norm = normalizeText(userMessage);
+  // If asking about a specific doctor's hours/location, or asking a compound question with price/service/insurance,
+  // do NOT hijack with the generic clinic-wide template!
+  const mentionsDoctor = /\b(dr|dra|doutor|doutora|renata|bruno|camila)\b/.test(norm);
+  const alsoAsksPriceOrServiceOrInsurance =
+    /\b(quanto custa|qual o valor|qual o preco|quanto fica|limpeza|clareamento|implante|lentes?|siso|invisalign|aparelho|restauracao|protese|convenio|bradesco|sulamerica|amil|unimed|odontoprev|pix|parcel)\b/.test(
+      norm
+    );
+  if (mentionsDoctor || alsoAsksPriceOrServiceOrInsurance) {
+    return false;
+  }
+
   return (
     /\b(horario|horarios)\s+(de\s+)?(atendimento|funcionamento|abertura|fechamento)\b/.test(norm) ||
-    /\b(que horas\s+(?:que\s+)?abre|que horas\s+(?:que\s+)?fecha|quais dias.*(abert|atua|funcion)|dias de funcionamento|dias e horarios de funcionamento|funciona sabado|abre sabado|abre domingo|onde fica|qual o endereco|quais unidades|endereco da clinica)\b/.test(
+    /\b(que horas\s+(?:que\s+)?abre|que horas\s+(?:que\s+)?fecha|ate que horas|quais dias.*(abert|atua|funcion)|dias de funcionamento|dias e horarios de funcionamento|funciona sabado|abre\w*\s+(?:aos?\s+)?sabados?|abre\w*\s+(?:aos?\s+)?domingos?|fecha\w*\s+(?:para\s+|pro\s+)?almoco|intervalo\s+de\s+almoco|onde fica|qual o endereco|qual endereco|quais unidades|endereco da clinica|endereco de voces|qual o telefone|telefone das? unidades?)\b/.test(
       norm
     )
   );
@@ -309,7 +402,7 @@ export function isListMyAppointmentsIntent(normMsg: string): boolean {
 }
 
 export function isVagueOrGeneralTriageRequest(normMsg: string): boolean {
-  return /\b(nao\s+sei|nao\s+tenho\s+certeza|qualquer\s+um|tanto\s+faz|estou\s+com\s+dor|to\s+com\s+dor|com\s+dor|dor\s+no\s+dente|dor\s+de\s+dente|sentindo\s+dor|doendo|inchado|incomodo|incomodando|sangrando|sensibilidade|triagem|servico\s+geral|consulta\s+geral|avaliacao\s+geral|avaliacao\s+inicial|consulta\s+inicial|clinica\s+geral|algo\s+geral|nao\s+sei\s+qual|primeira\s+avaliacao|rotina)\b/.test(
+  return /\b(nao\s+sei|nao\s+tenho\s+certeza|qualquer\s+um|tanto\s+faz|estou\s+com\s+(?:muita\s+)?dor|to\s+com\s+(?:muita\s+)?dor|com\s+(?:muita\s+)?dor|dor\s+no\s+dente|dor\s+de\s+dente|sentindo\s+dor|doendo|inchado|incomodo|incomodando|sangrando|sensibilidade|triagem|servico\s+geral|consulta\s+geral|avaliacao\s+geral|avaliacao\s+inicial|consulta\s+inicial|clinica\s+geral|algo\s+geral|nao\s+sei\s+qual|primeira\s+avaliacao|rotina)\b/.test(
     normMsg
   );
 }
@@ -320,11 +413,28 @@ export function extractMentionedDoctorName(normMsg: string): string | null {
 }
 
 export function isCancelAppointmentIntent(normMsg: string): boolean {
+  // Never trigger actual cancellation when asking about cancellation policy/fee!
+  if (
+    /\b(politica\s+de\s+cancelamento|regra\s+de\s+cancelamento|taxa\s+de\s+cancelamento|multa|se\s+cancelar|caso\s+cancele|posso\s+cancelar|como\s+cancelar|antecedencia)\b/.test(
+      normMsg
+    )
+  ) {
+    return false;
+  }
   return (
     /\b(cancelar|desmarcar)\b/.test(normMsg) &&
-    !/\b(nao cancelar|nao quero cancelar|nao desmarcar)\b/.test(normMsg)
+    !/\b(nao cancelar|nao quero cancelar|nao desmarcar|nao quero desmarcar)\b/.test(normMsg)
   );
 }
+
+export function isConfirmExistingAttendanceIntent(normMsg: string): boolean {
+  return (
+    /\b(chegou\s+(?:um\s+)?lembrete|lembrete\s+de\s+(?:consulta|agendamento)|confirmar\s+(?:presenca|que\s+eu\s+vou|que\s+vou|meu\s+comparecimento)|confirmo\s+(?:presenca|que\s+eu\s+vou|que\s+vou))\b/.test(
+      normMsg
+    )
+  );
+}
+
 export function isScheduleIntentMessage(
   userMessage: string,
   ctx?: ConversationAIContext
@@ -335,6 +445,24 @@ export function isScheduleIntentMessage(
   }
 
   const norm = normalizeText(userMessage);
+
+  // NEVER hijack informative policy, pricing, comparison, clinical/medication, doctor-hours info, or capability questions!
+  const isDoctorHoursInfoOnly =
+    /\b(horario|horarios)\s+(?:de\s+)?(atendimento|funcionamento)\b/.test(norm) &&
+    !/\b(agendar|marcar|reservar|vaga|livre|disponibilidade)\b/.test(norm);
+
+  const isInformativeNonActionQuestion =
+    isDoctorHoursInfoOnly ||
+    /\b(qual\s+a\s+diferenca|diferenca\s+entre|politica\s+de\s+cancelamento|tem\s+multa|precisa\s+pagar\s+(?:algum\s+)?sinal|posso\s+tomar|ibuprofeno|dipirona|paracetamol|amoxicilina|antibiotico|remedio|medicacao|gravida|gestante|rosto\s+inchado.*febre|febre.*inchado|posso\s+reagendar\s+pelo\s+whatsapp|da\s+pra\s+reagendar\s+pelo\s+whatsapp|voces\s+reagendam)\b/.test(
+      norm
+    ) ||
+    (/\b(quanto\s+custa|qual\s+o\s+valor|qual\s+o\s+preco|quanto\s+fica)\b/.test(norm) &&
+      !/\b(agendar|marcar|horario|horarios|vaga|disponibilidade)\b/.test(norm)) ||
+    (/\bsensibilidade\b/.test(norm) && /\bposso\s+fazer\b/.test(norm));
+
+  if (isInformativeNonActionQuestion && (!ctx || ctx.awaiting === 'none')) {
+    return false;
+  }
 
   if (
     ctx &&
@@ -347,53 +475,29 @@ export function isScheduleIntentMessage(
       isReserveIntent(norm) ||
       extractDateFromMessage(norm) !== null ||
       extractTimeFromMessage(norm) !== null ||
-      /^(?:(?:quero\s+a\s+|a\s+)?(?:opcao|numero|item)\s+)?\d{1,2}\.?$/.test(norm)
+      extractMenuOptionIndex(norm) !== null
     ) {
       return true;
     }
   }
 
-  const keywords = [
-    'agendar',
-    'agendamento',
-    'marcar',
-    'reservar',
-    'reserva',
-    'horario',
-    'horarios',
-    'disponibilidade',
-    'dia livre',
-    'vaga',
-    'encaixe',
-    'reagendar',
-    'remarcar',
-    'mudar horario',
-    'mudar de horario',
-    'trocar horario',
-    'trocar de horario',
-    'alterar horario',
-    'alterar de horario',
-    'cancelar agendamento',
-    'cancelar consulta',
-    'cancelar horario',
-    'cancelar meu',
-    'cancelar compromisso',
-    'meu agendamento',
-    'meus agendamentos',
-    'minha consulta',
-    'meu horario',
-    'consulta marcada',
-  ];
+  const keywordRegex =
+    /\b(agendar|agendamento|marcar|reservar|reserva|horarios?|disponibilidade|dia\s+livre|vaga|vagas|encaixe|reagendar|remarcar|mudar\s+(?:de\s+)?horario|trocar\s+(?:de\s+)?horario|alterar\s+(?:de\s+)?horario|cancelar\s+(?:agendamento|consulta|horario|meu|compromisso)|meus?\s+agendamentos?|minhas?\s+consultas?|meus?\s+horarios?|consulta\s+marcada)\b/;
+
+  const hasDateAndAvailabilityAsk =
+    extractDateFromMessage(norm) !== null &&
+    /\b(dispon\w*|livre|livres|vaga|vagas|horario|horarios|atendem|passar|consigo)\b/.test(norm);
+
   return (
-    keywords.some((kw) => norm.includes(kw)) ||
+    keywordRegex.test(norm) ||
     isListMyAppointmentsIntent(norm) ||
     isCancelAppointmentIntent(norm) ||
+    isConfirmExistingAttendanceIntent(norm) ||
     (isVagueOrGeneralTriageRequest(norm) &&
-      /\b(quero|queria|gostaria|preciso|posso|passar|fazer|consulta|avaliacao|triagem|atendimento|dor)\b/.test(
+      /\b(quero|queria|gostaria|preciso|passar|triagem|consulta\s+inicial|hoje|amanha|agendar|marcar)\b/.test(
         norm
       )) ||
-    (extractDateFromMessage(norm) !== null &&
-      (norm.includes('dispon') || norm.includes('tem') || norm.includes('livre') || norm.includes('dia')))
+    hasDateAndAvailabilityAsk
   );
 }
 
@@ -404,35 +508,16 @@ async function fetchNextThreeAvailableDates(params: {
   professionalId?: string | null;
   unitId?: string | null;
 }) {
-  const results: { dateStr: string; slots: { startAt: string; endAt: string; label: string }[] }[] =
-    [];
-  const baseDate = params.startFromDateStr
-    ? buildBrazilDateTime(params.startFromDateStr, '12:00')
-    : buildBrazilDateTime(getTodayBrazilDateStr(0), '12:00');
-
-  for (let offset = 0; offset < 14 && results.length < 3; offset++) {
-    const probe = new Date(baseDate.getTime() + offset * 86400000);
-    const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'America/Sao_Paulo',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).formatToParts(probe);
-    const dStr = `${parts.find((p) => p.type === 'year')?.value}-${parts.find((p) => p.type === 'month')?.value}-${parts.find((p) => p.type === 'day')?.value}`;
-
-    const avail = await getAvailableSlots({
-      tenantId: params.tenantId,
-      date: dStr,
-      serviceId: params.serviceId,
-      professionalId: params.professionalId,
-      unitId: params.unitId,
-    });
-
-    if (avail.isOpen && avail.slots.length > 0) {
-      results.push({ dateStr: dStr, slots: avail.slots.slice(0, 4) });
-    }
-  }
-  return results;
+  return findNextAvailableDates({
+    tenantId: params.tenantId,
+    startFromDateStr: params.startFromDateStr,
+    serviceId: params.serviceId,
+    professionalId: params.professionalId,
+    unitId: params.unitId,
+    maxDates: 3,
+    maxSlotsPerDay: 4,
+    maxHorizonDays: 14,
+  });
 }
 
 export interface PresentedSlotResolution {
@@ -464,7 +549,13 @@ export function resolvePresentedSlotOption(
   }
 
   const bareNumMatch = normMsg.match(/^(\d{1,2})\.?$/);
-  if (!bareNumMatch) return {};
+  if (!bareNumMatch) {
+    const spokenIdx = extractMenuOptionIndex(normMsg);
+    if (spokenIdx !== null) {
+      return { chosenOption: ctx.presentedOptions.find((o) => o.index === spokenIdx) };
+    }
+    return {};
+  }
 
   const num = Number(bareNumMatch[1]);
   const optionByIndex = ctx.presentedOptions.find((o) => o.index === num);
@@ -549,12 +640,36 @@ export async function handleAIScheduleTool(params: {
     if (wantsGeneralOrInitial && (sNorm.includes('geral') || sNorm.includes('triagem'))) {
       score += 15;
     }
+    // Keep short meaningful tokens with digits (like "3d") or acronyms ("dsd"), plus normal words > 3 chars
     const tokens = sNorm
       .split(/[\s/]+/)
-      .filter((t) => t.length > 3 && !SERVICE_MATCH_STOPWORDS.has(t));
+      .filter((t) => ((t.length > 3 || /\d/.test(t) || t === 'dsd') && !SERVICE_MATCH_STOPWORDS.has(t)));
     for (const t of tokens) {
-      if (norm.includes(t)) score += 5;
+      if (new RegExp(`\\b${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(norm) || (t.length >= 5 && norm.includes(t))) {
+        score += t === '3d' ? 12 : 5;
+      }
     }
+    // Common multi-niche synonyms / typos (Odonto, Mecânica, Ótica, Estética, Imobiliária)
+    if (sNorm.includes('siso') && /\b(siso|arrancar\s+(?:o\s+)?dente|extrair)\b/.test(norm)) score += 10;
+    if (sNorm.includes('limpeza') && !sNorm.includes('pele') && /\b(limp\w*|linpeza|profilax\w*|tartaro)\b/.test(norm)) score += 10;
+    if (sNorm.includes('limpeza de pele') && /\b(limpeza\s+de\s+pele|cravo|espinha|facial)\b/.test(norm)) score += 12;
+    if (sNorm.includes('clareamento') && /\b(claream\w*|clarement\w*|clariament\w*|branquear)\b/.test(norm)) score += 10;
+    if (sNorm.includes('restauracao') && /\b(restaur\w*|obturac\w*|resina)\b/.test(norm)) score += 10;
+    if (sNorm.includes('aparelho') && /\b(aparelho\w*|invisalign|alinhador\w*|autoligado|ortodont\w*)\b/.test(norm)) score += 10;
+    if (sNorm.includes('implante') && /\b(implant\w*)\b/.test(norm)) score += 10;
+    if (sNorm.includes('protese') && /\b(protese\w*|protocolo|dentadura)\b/.test(norm)) score += 10;
+    if (sNorm.includes('lentes') && /\b(lentes?|porcelana|faceta\w*)\b/.test(norm)) score += 10;
+    if (sNorm.includes('oleo') && /\b(oleo|filtro\w*|troca\s+de\s+oleo)\b/.test(norm)) score += 12;
+    if (sNorm.includes('revisao') && /\b(revisao|preventiva|freio\w*|suspensao|barulho|scanner|diagnostico)\b/.test(norm)) score += 10;
+    if (sNorm.includes('alinhamento') && /\b(alinhamento|balanceamento|geometria|cambagem)\b/.test(norm)) score += 12;
+    if (sNorm.includes('pneu') && /\b(pneu|pneus|rodizio)\b/.test(norm)) score += 12;
+    if (sNorm.includes('exame de vista') && /\b(exame\s+de\s+vista|optometr\w*|medir\s+grau|fazer\s+exame)\b/.test(norm)) score += 12;
+    if (sNorm.includes('armacao') && /\b(armacao|armacoes|oculos|multifocal|antirreflexo|orcamento\s+de\s+lente)\b/.test(norm)) score += 10;
+    if (sNorm.includes('toxina') && /\b(botox|toxina|botulinica|rugas)\b/.test(norm)) score += 12;
+    if (sNorm.includes('drenagem') && /\b(drenagem|linfatica)\b/.test(norm)) score += 12;
+    if (sNorm.includes('visita') && /\b(visita|visitar|conhecer\s+o\s+imovel|ver\s+o\s+apartamento|ver\s+a\s+cobertura)\b/.test(norm)) score += 12;
+    if (sNorm.includes('proposta') && /\b(proposta|financiamento|fechar\s+negocio)\b/.test(norm)) score += 12;
+
     if (score > bestSvcScore) {
       bestSvcScore = score;
       explicitService = s;
@@ -606,6 +721,46 @@ export async function handleAIScheduleTool(params: {
     norm.includes('alterar de horario');
 
   const isListMyAppts = isListMyAppointmentsIntent(norm);
+  const isConfirmAttendance = isConfirmExistingAttendanceIntent(norm);
+
+  // 0-pre. CONFIRM EXISTING APPOINTMENT ATTENDANCE IN NATURAL LANGUAGE ("chegou um lembrete, quero confirmar que vou")
+  if (isConfirmAttendance && !isCancel && !isReschedule && ctx.awaiting !== 'confirm_booking') {
+    const appts = await listAppointments({
+      tenantId: params.tenantId,
+      contactId: params.contactId ?? undefined,
+      clientPhone: !params.contactId ? params.contactPhone : undefined,
+      includeCancelled: false,
+    });
+    const upcoming = appts.filter((a) => new Date(a.startAt).getTime() >= Date.now() - 3600000);
+    if (upcoming.length > 0) {
+      const target = upcoming[0];
+      if (target.status !== 'CONFIRMED') {
+        await updateAppointment({
+          tenantId: params.tenantId,
+          appointmentId: target.id,
+          status: 'CONFIRMED',
+          actor,
+        });
+      }
+      ctx.awaiting = 'none';
+      return {
+        handled: true,
+        actionType: 'APPOINTMENTS_LISTED',
+        appointmentId: target.id,
+        replyText:
+          `Presença confirmada! ✅ Te aguardamos para *${target.serviceName}* em *${formatWeekdayAndDateBr(target.date)}* às *${target.startTime}*` +
+          (target.professionalName ? ` com *${target.professionalName}*` : '') +
+          (target.unitName ? ` (${target.unitName})` : '') +
+          `. Até lá!`,
+      };
+    }
+    return {
+      handled: true,
+      actionType: 'APPOINTMENTS_LISTED',
+      replyText:
+        `Consultei nossa agenda da ${params.tenantName} e não encontrei nenhum agendamento ativo vinculado a este número no momento. Se você agendou por outro telefone, me informe o nome completo ou a data para eu acionar nossa equipe!`,
+    };
+  }
 
   // If customer asked for a doctor/professional who does NOT exist in this tenant, tell them clearly!
   if (mentionedUnknownDoctor && !isCancel && !isListMyAppts) {
@@ -760,7 +915,7 @@ export async function handleAIScheduleTool(params: {
   const pendingProf = ctx.pendingProfessionalId
     ? eligibleProfs.find((p) => p.id === ctx.pendingProfessionalId)
     : undefined;
-  const matchedProfessional = explicitProf ?? pendingProf ?? eligibleProfs[0] ?? null;
+  let matchedProfessional = explicitProf ?? pendingProf ?? eligibleProfs[0] ?? null;
 
   const explicitUnit = units.find((u) => {
     const uNorm = normalizeText(u.name);
@@ -771,10 +926,72 @@ export async function handleAIScheduleTool(params: {
       .filter((t) => t.length > 2);
     return tokens.some((t) => norm.includes(t));
   });
-  const pendingUnit = ctx.pendingUnitId ? units.find((u) => u.id === ctx.pendingUnitId) : undefined;
+
+  // Helper: verify which units a professional actually works at
+  const getProfUnitIds = (p: (typeof professionals)[number]): string[] => {
+    const activeScheds = (p.unitSchedules ?? []).filter((us) => us.isActive);
+    if (activeScheds.length > 0) return activeScheds.map((us) => us.unitId);
+    return p.unitId ? [p.unitId] : [];
+  };
+
+  // If customer explicitly requested BOTH a professional AND a unit where that professional does NOT work,
+  // NEVER silently book them at the wrong unit! Explain clearly and offer valid choices.
+  if (explicitProf && explicitUnit && !isCancel && !isListMyAppts) {
+    const profUnitIds = getProfUnitIds(explicitProf);
+    if (profUnitIds.length > 0 && !profUnitIds.includes(explicitUnit.id)) {
+      const profUnits = units.filter((u) => profUnitIds.includes(u.id));
+      const profUnitLabel = profUnits
+        .map((u) => `*${u.name}*${u.address ? ` (${u.address})` : ''}`)
+        .join(' ou ');
+      const otherProfsAtUnit = eligibleProfs.filter((p) =>
+        getProfUnitIds(p).includes(explicitUnit.id)
+      );
+      const altAtUnitText =
+        otherProfsAtUnit.length > 0
+          ? ` Já na *${explicitUnit.name}*, esse atendimento pode ser feito com *${otherProfsAtUnit.map((p) => p.name).join(' ou ')}*.`
+          : '';
+      const preDate = extractDateFromMessage(norm);
+      const preTime = extractTimeFromMessage(norm);
+      if (preDate) ctx.pendingDate = preDate;
+      if (preTime) ctx.pendingTime = preTime;
+      if (matchedService) {
+        ctx.pendingServiceId = matchedService.id;
+        ctx.pendingServiceName = matchedService.name;
+      }
+      ctx.awaiting = 'select_date_or_slot';
+      return {
+        handled: true,
+        actionType: 'AWAITING_TIME_CHOICE',
+        replyText:
+          `O(a) *${explicitProf.name}* atende na ${profUnitLabel}, e não na *${explicitUnit.name}*.${altAtUnitText}\n\n` +
+          `Você prefere agendar com *${explicitProf.name}* na ${profUnits[0]?.name ?? 'unidade dele(a)'}` +
+          (otherProfsAtUnit.length > 0
+            ? ` ou prefere na *${explicitUnit.name}* com *${otherProfsAtUnit[0].name}*?`
+            : `?`),
+      };
+    }
+  }
+
+  // If explicitUnit was requested WITHOUT an explicitProf, pick a compatible professional who actually works at explicitUnit!
+  if (explicitUnit && !explicitProf) {
+    const profAtExplicitUnit = eligibleProfs.find((p) =>
+      getProfUnitIds(p).includes(explicitUnit.id)
+    );
+    if (profAtExplicitUnit) {
+      matchedProfessional = profAtExplicitUnit;
+    }
+  }
+
+  const finalProfUnitIds = matchedProfessional ? getProfUnitIds(matchedProfessional) : [];
+  const pendingUnit =
+    ctx.pendingUnitId &&
+    (finalProfUnitIds.length === 0 || finalProfUnitIds.includes(ctx.pendingUnitId))
+      ? units.find((u) => u.id === ctx.pendingUnitId)
+      : undefined;
   const matchedUnit =
     explicitUnit ??
     pendingUnit ??
+    units.find((u) => u.id === finalProfUnitIds[0]) ??
     units.find((u) => u.id === matchedProfessional?.unitId) ??
     units[0] ??
     null;
@@ -841,19 +1058,21 @@ export async function handleAIScheduleTool(params: {
   // check REAL availability per date so we ONLY present dates where that exact time is actually free!
   if (!dateStr && timeStr && !chosenOption) {
     if (distinctPresentedDates.length > 1) {
-      const datesWithTime: string[] = [];
-      for (const candidateDate of distinctPresentedDates) {
-        const avail = await getAvailableSlots({
-          tenantId: params.tenantId,
-          date: candidateDate,
-          serviceId: matchedService?.id ?? null,
-          professionalId: matchedProfessional?.id ?? null,
-          unitId: matchedUnit?.id ?? null,
-        });
-        if (avail.isOpen && avail.slots.some((s) => s.label === timeStr)) {
-          datesWithTime.push(candidateDate);
-        }
-      }
+      const checked = await Promise.all(
+        distinctPresentedDates.map(async (candidateDate) => ({
+          candidateDate,
+          avail: await getAvailableSlots({
+            tenantId: params.tenantId,
+            date: candidateDate,
+            serviceId: matchedService?.id ?? null,
+            professionalId: matchedProfessional?.id ?? null,
+            unitId: matchedUnit?.id ?? null,
+          }),
+        }))
+      );
+      const datesWithTime = checked
+        .filter((c) => c.avail.isOpen && c.avail.slots.some((s) => s.label === timeStr))
+        .map((c) => c.candidateDate);
 
       if (datesWithTime.length === 0) {
         ctx.pendingDate = null;
@@ -999,12 +1218,54 @@ export async function handleAIScheduleTool(params: {
     if (/^(2\.?|nao|alterar|mudar|corrigir)$/.test(norm.replace(/[!?.,]+/g, ''))) {
       ctx.awaiting = 'select_date_or_slot';
       ctx.pendingTime = null;
+      ctx.presentedOptions = [];
       return {
         handled: true,
         actionType: 'AWAITING_TIME_CHOICE',
         replyText: 'Sem problema! Qual data, horário, serviço ou unidade você gostaria de alterar?',
       };
     }
+  }
+
+  // Reject past calendar dates explicitly (never offer waitlist or look up slots for 2016/2020!)
+  const todayIso = getTodayBrazilDateStr(0);
+  if (dateStr && dateStr < todayIso && !isListMyAppts && !isCancel) {
+    const nextDates = await fetchNextThreeAvailableDates({
+      tenantId: params.tenantId,
+      serviceId: matchedService?.id ?? null,
+      professionalId: matchedProfessional?.id ?? null,
+      unitId: matchedUnit?.id ?? null,
+    });
+    const options: PresentedOption[] = [];
+    let optIdx = 1;
+    const blocks = nextDates.map((d) => {
+      const lines = d.slots
+        .map((s) => {
+          options.push({
+            index: optIdx,
+            type: 'slot',
+            label: `${formatDateBrFromISO(d.dateStr)} às ${s.label}`,
+            date: d.dateStr,
+            time: s.label,
+          });
+          return `  ${optIdx++}. ${s.label}`;
+        })
+        .join('\n');
+      return `📅 *${formatWeekdayAndDateBr(d.dateStr)}*:\n${lines}`;
+    });
+    ctx.pendingDate = null;
+    ctx.pendingTime = null;
+    ctx.presentedOptions = options;
+    ctx.awaiting = blocks.length > 0 ? 'select_date_or_slot' : 'none';
+    return {
+      handled: true,
+      actionType: 'AVAILABILITY_CHECKED',
+      replyText:
+        `A data *${formatDateBrFromISO(dateStr)}* já passou, então não consigo agendar nela.\n` +
+        (blocks.length > 0
+          ? `Posso te ajudar com uma das próximas datas livres:\n\n${blocks.join('\n\n')}\n\nQual número ou outra data futura você prefere?`
+          : `Qual data futura você gostaria de consultar?`),
+    };
   }
 
   // Intents isCancel, isReschedule and isListMyAppts were already computed above.

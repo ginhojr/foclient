@@ -151,7 +151,7 @@ export async function createOrReuseProtocolForAppointment(params: {
       },
       include: PROTOCOL_INCLUDE,
     });
-  });
+  }, { maxWait: 10000, timeout: 20000 });
 
   await recordAuditLog({
     tenantId: params.tenantId,
@@ -238,7 +238,7 @@ export async function createManualProtocol(params: {
       },
       include: PROTOCOL_INCLUDE,
     });
-  });
+  }, { maxWait: 10000, timeout: 20000 });
 
   await recordAuditLog({
     tenantId: params.tenantId,

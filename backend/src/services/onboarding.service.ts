@@ -110,6 +110,24 @@ export const MVP_NICHE_CATALOG: NicheCatalogItem[] = [
       specialties: ['Clínica Geral', 'Odontologia Estética', 'Ortodontia'],
       returnCycleMonths: 6,
       requiresEvaluationFirst: true,
+      acceptsChildren: false,
+      minPatientAge: '',
+      offersOnSiteImaging: false,
+      offersSedation: false,
+      acceptsSameDayUrgency: true,
+      inPersonQuoteEvalPolicy: '',
+      pregnancyProtocol: '',
+      paymentMethods: ['Pix', 'Cartão de Crédito', 'Cartão de Débito'],
+      pixDiscountPct: 0,
+      maxInstallments: 6,
+      minInstallmentAmount: 0,
+      issuesInvoiceForReimbursement: true,
+      requiresBookingDeposit: false,
+      bookingDepositRule: '',
+      cancellationPolicyNote: '',
+      parkingInfo: '',
+      accessibilityInfo: '',
+      extraFaqForAI: '',
     },
   },
   {
@@ -182,6 +200,21 @@ export const MVP_NICHE_CATALOG: NicheCatalogItem[] = [
       contraindicationsNote:
         'Gestantes, lactantes ou clientes em uso recente de ácidos devem informar na triagem antes de procedimentos invasivos.',
       requiresPreEvaluation: true,
+      evaluationFeePolicy: '',
+      servesMen: true,
+      retouchIncludedNote: '',
+      packageValidityMonths: 6,
+      paymentMethods: ['Pix', 'Cartão de Crédito', 'Cartão de Débito'],
+      pixDiscountPct: 0,
+      maxInstallments: 6,
+      minInstallmentAmount: 0,
+      issuesInvoiceForReimbursement: false,
+      requiresBookingDeposit: false,
+      bookingDepositRule: '',
+      cancellationPolicyNote: '',
+      parkingInfo: '',
+      accessibilityInfo: '',
+      extraFaqForAI: '',
     },
   },
   {
@@ -242,6 +275,26 @@ export const MVP_NICHE_CATALOG: NicheCatalogItem[] = [
       prescriptionValidityMonths: 12,
       lensTypes: ['Visão Simples', 'Multifocal', 'Antirreflexo', 'Filtro Azul', 'Fotossensível'],
       deliveryEstimateDays: 5,
+      simpleLensDays: 3,
+      multifocalLensDays: 7,
+      acceptsWhatsAppPrescriptionPhoto: true,
+      warrantyDays: 90,
+      adaptationPeriodDays: 30,
+      mountsInClientFrame: true,
+      deliveryOptions: 'Retirada na loja',
+      brandsAndLabs: '',
+      exchangePolicy: '',
+      paymentMethods: ['Pix', 'Cartão de Crédito', 'Cartão de Débito'],
+      pixDiscountPct: 0,
+      maxInstallments: 10,
+      minInstallmentAmount: 0,
+      issuesInvoiceForReimbursement: true,
+      requiresBookingDeposit: false,
+      bookingDepositRule: '',
+      cancellationPolicyNote: '',
+      parkingInfo: '',
+      accessibilityInfo: '',
+      extraFaqForAI: '',
     },
   },
   {
@@ -314,6 +367,26 @@ export const MVP_NICHE_CATALOG: NicheCatalogItem[] = [
       oilChangeIntervalKm: 10000,
       offersPickupDelivery: false,
       warrantyDays: 90,
+      partsOrigin: 'Peças originais ou de primeira linha com garantia',
+      acceptsClientParts: false,
+      hasTowTruck: false,
+      towTruckContact: '',
+      diagnosticFeePolicy: '',
+      preservesFactoryWarranty: true,
+      acceptsInsurers: false,
+      insurerNames: '',
+      quoteValidityDays: 7,
+      paymentMethods: ['Pix', 'Cartão de Crédito', 'Cartão de Débito'],
+      pixDiscountPct: 0,
+      maxInstallments: 6,
+      minInstallmentAmount: 0,
+      issuesInvoiceForReimbursement: true,
+      requiresBookingDeposit: false,
+      bookingDepositRule: '',
+      cancellationPolicyNote: '',
+      parkingInfo: '',
+      accessibilityInfo: '',
+      extraFaqForAI: '',
     },
   },
   {
@@ -366,13 +439,31 @@ export const MVP_NICHE_CATALOG: NicheCatalogItem[] = [
       propertyTypes: ['Apartamentos', 'Casas', 'Comercial', 'Lançamentos'],
       operatesSales: true,
       operatesRentals: true,
+      operatesLaunches: true,
+      servedRegions: '',
+      supportsFgtsAndFinancing: true,
+      partnerBanks: 'Caixa, Itaú, Bradesco e Santander',
+      rentalGuarantees: ['Fiador', 'Caução', 'Seguro-Fiança'],
+      visitPolicy: 'Visitas acompanhadas por corretor mediante agendamento prévio.',
+      requiredDocsNote: 'RG/CNH, CPF, comprovante de residência e comprovante de renda dos últimos 3 meses.',
+      paymentMethods: ['Pix', 'Financiamento Bancário', 'Transferência Bancária'],
+      pixDiscountPct: 0,
+      maxInstallments: 0,
+      minInstallmentAmount: 0,
+      issuesInvoiceForReimbursement: false,
+      requiresBookingDeposit: false,
+      bookingDepositRule: '',
+      cancellationPolicyNote: '',
+      parkingInfo: '',
+      accessibilityInfo: '',
+      extraFaqForAI: '',
     },
   },
   {
     id: 'OUTROS',
     label: 'Serviços Gerais / B2B',
     shortLabel: 'Serviços',
-    description: 'Operações comerciais, consultorias, salões e empresas de atendimento sob medida.',
+    description: 'Operações comerciais, consultorias, advocacia, salões e empresas de atendimento sob medida.',
     agentRoleDefault: 'Especialista Digital de Atendimento',
     defaultSpecialties: ['Atendimento Comercial', 'Consultoria', 'Suporte Técnico', 'Vendas'],
     suggestedServices: [
@@ -388,7 +479,24 @@ export const MVP_NICHE_CATALOG: NicheCatalogItem[] = [
       },
     ],
     defaultBusinessHours: DEFAULT_ODONTO_BUSINESS_HOURS,
-    defaultNicheAnswers: {},
+    defaultNicheAnswers: {
+      serviceAreas: '',
+      attendanceModes: ['Presencial', 'Online / Videoconferência'],
+      serviceCoverage: '',
+      firstConsultationPolicy: '',
+      preConsultationDocs: '',
+      paymentMethods: ['Pix', 'Cartão de Crédito', 'Transferência Bancária'],
+      pixDiscountPct: 0,
+      maxInstallments: 6,
+      minInstallmentAmount: 0,
+      issuesInvoiceForReimbursement: true,
+      requiresBookingDeposit: false,
+      bookingDepositRule: '',
+      cancellationPolicyNote: '',
+      parkingInfo: '',
+      accessibilityInfo: '',
+      extraFaqForAI: '',
+    },
   },
 ];
 
@@ -551,6 +659,26 @@ export interface CompleteOnboardingInput {
   slotIntervalMinutes?: number;
 }
 
+function buildUniversalCommercialSummary(a: Record<string, unknown>): string {
+  const parts: string[] = [];
+  const methods = Array.isArray(a.paymentMethods) ? a.paymentMethods.filter(Boolean) : [];
+  if (methods.length > 0) {
+    const pixOff = Number(a.pixDiscountPct) > 0 ? ` (${Number(a.pixDiscountPct)}% off no Pix à vista)` : '';
+    const inst =
+      Number(a.maxInstallments) > 1
+        ? ` em até ${Number(a.maxInstallments)}x${Number(a.minInstallmentAmount) > 0 ? ` (parcela mínima R$ ${Number(a.minInstallmentAmount)})` : ''}`
+        : '';
+    parts.push(`Pagamentos: ${methods.join(', ')}${pixOff}${inst}.`);
+  }
+  if (a.issuesInvoiceForReimbursement === true) {
+    parts.push('Emitimos nota fiscal/recibo.');
+  }
+  if (typeof a.cancellationPolicyNote === 'string' && a.cancellationPolicyNote.trim()) {
+    parts.push(`Cancelamento/atraso: ${a.cancellationPolicyNote.trim()}`);
+  }
+  return parts.join(' ');
+}
+
 function buildNicheSystemPrompt(params: {
   companyName: string;
   niche: BusinessNiche;
@@ -558,6 +686,8 @@ function buildNicheSystemPrompt(params: {
 }): string {
   const meta = getNicheMeta(params.niche);
   const a = params.nicheAnswers || {};
+  const commercialSuffix = buildUniversalCommercialSummary(a);
+  const tail = commercialSuffix ? ` ${commercialSuffix}` : '';
 
   if (params.niche === 'ODONTOLOGIA') {
     const insNames = Array.isArray(a.insuranceNames) ? a.insuranceNames.filter(Boolean) : [];
@@ -566,15 +696,16 @@ function buildNicheSystemPrompt(params: {
         ? `Aceitamos os convênios: ${insNames.join(', ')}.`
         : 'Trabalhamos com atendimento particular (com recibo/nota fiscal para reembolso quando aplicável).';
     const cycle = Number(a.returnCycleMonths) || 6;
-    return `Você é o agente comercial e de recepção da ${params.companyName} (${meta.label}). Atenda com empatia, confirme sempre o procedimento desejado antes de oferecer horários, informe profissionais e horários reais por unidade e nunca invente preços ou coberturas. ${insText} Retorno preventivo recomendado a cada ${cycle} meses.`;
+    return `Você é o agente comercial e de recepção da ${params.companyName} (${meta.label}). Atenda com empatia, confirme sempre o procedimento desejado antes de oferecer horários, informe profissionais e horários reais por unidade e nunca invente preços ou coberturas. ${insText} Retorno preventivo recomendado a cada ${cycle} meses.${tail}`;
   }
 
   if (params.niche === 'ESTETICA') {
     const maint = Number(a.defaultMaintenanceDays) || 30;
-    const contra = typeof a.contraindicationsNote === 'string' && a.contraindicationsNote.trim()
-      ? ` Atenção de triagem: ${a.contraindicationsNote.trim()}`
-      : '';
-    return `Você é o agente consultivo da ${params.companyName} (${meta.label}). Qualifique o objetivo estético do cliente, explique procedimentos e pacotes cadastrados, informe exatamente qual especialista realiza cada serviço e seus horários por unidade. Prazo médio de retorno/manutenção: ${maint} dias.${contra}`;
+    const contra =
+      typeof a.contraindicationsNote === 'string' && a.contraindicationsNote.trim()
+        ? ` Atenção de triagem: ${a.contraindicationsNote.trim()}`
+        : '';
+    return `Você é o agente consultivo da ${params.companyName} (${meta.label}). Qualifique o objetivo estético do cliente, explique procedimentos e pacotes cadastrados, informe exatamente qual especialista realiza cada serviço e seus horários por unidade. Prazo médio de retorno/manutenção: ${maint} dias.${contra}${tail}`;
   }
 
   if (params.niche === 'OTICA') {
@@ -583,14 +714,37 @@ function buildNicheSystemPrompt(params: {
       ? 'Realizamos exame de vista/optometria mediante agendamento.'
       : 'Solicitamos receita oftalmológica atualizada para orçamento e confecção de lentes.';
     const delivery = Number(a.deliveryEstimateDays) || 5;
-    return `Você é o consultor digital da ${params.companyName} (${meta.label}). Ajude clientes a escolher armações, tirar dúvidas sobre lentes e agendar atendimento com nossos especialistas. ${examText} Validade padrão de receita: ${validity} meses. Prazo médio de entrega: ${delivery} dias úteis.`;
+    return `Você é o consultor digital da ${params.companyName} (${meta.label}). Ajude clientes a escolher armações, tirar dúvidas sobre lentes e agendar atendimento com nossos especialistas. ${examText} Validade padrão de receita: ${validity} meses. Prazo médio de entrega: ${delivery} dias úteis.${tail}`;
   }
 
-  // MECANICA
-  const oilMonths = Number(a.oilChangeIntervalMonths) || 6;
-  const oilKm = Number(a.oilChangeIntervalKm) || 10000;
-  const warranty = Number(a.warrantyDays) || 90;
-  return `Você é o consultor técnico da ${params.companyName} (${meta.label}). Pergunte o modelo/ano do veículo e o serviço desejado, informe valores ou orçamento presencial conforme o catálogo e agende com nossos mecânicos nos horários reais de cada unidade. Troca de óleo recomendada a cada ${oilMonths} meses ou ${oilKm.toLocaleString('pt-BR')} km. Garantia padrão dos serviços: ${warranty} dias.`;
+  if (params.niche === 'MECANICA') {
+    const oilMonths = Number(a.oilChangeIntervalMonths) || 6;
+    const oilKm = Number(a.oilChangeIntervalKm) || 10000;
+    const warranty = Number(a.warrantyDays) || 90;
+    return `Você é o consultor técnico da ${params.companyName} (${meta.label}). Pergunte o modelo/ano do veículo e o serviço desejado, informe valores ou orçamento presencial conforme o catálogo e agende com nossos mecânicos nos horários reais de cada unidade. Troca de óleo recomendada a cada ${oilMonths} meses ou ${oilKm.toLocaleString('pt-BR')} km. Garantia padrão dos serviços: ${warranty} dias.${tail}`;
+  }
+
+  if (params.niche === 'IMOBILIARIA') {
+    const ops = [
+      a.operatesSales !== false ? 'compra/venda' : '',
+      a.operatesRentals !== false ? 'locação' : '',
+      a.operatesLaunches ? 'lançamentos' : '',
+    ]
+      .filter(Boolean)
+      .join(', ');
+    const regions =
+      typeof a.servedRegions === 'string' && a.servedRegions.trim()
+        ? ` Regiões atendidas: ${a.servedRegions.trim()}.`
+        : '';
+    return `Você é a consultora imobiliária da ${params.companyName} (${meta.label}). Qualifique se o cliente busca ${ops || 'compra ou locação'}, região, perfil do imóvel e faixa de investimento, e conduza para agendamento de visita guiada ou reunião de proposta com nossos corretores.${regions}${tail}`;
+  }
+
+  // OUTROS (Advocacia, Consultorias, Serviços B2B/B2C)
+  const areas =
+    typeof a.serviceAreas === 'string' && a.serviceAreas.trim()
+      ? ` Áreas de atuação: ${a.serviceAreas.trim()}.`
+      : '';
+  return `Você é o especialista digital de atendimento da ${params.companyName} (${meta.label}). Faça a triagem inicial da demanda com cordialidade e clareza, informe modalidades de atendimento e agende diagnóstico com nossa equipe sem inventar prazos ou resultados garantidos.${areas}${tail}`;
 }
 
 export async function getTenantOnboardingState(tenantId: string) {
@@ -1059,6 +1213,7 @@ export async function completeTenantOnboarding(params: {
     }
 
     // 6. Build structured businessProfile & update AIAgent
+    const paymentSummary = buildUniversalCommercialSummary(data.nicheAnswers || {});
     const businessProfile = {
       businessNiche: data.businessNiche,
       nicheLabel: nicheMeta.label,
@@ -1066,6 +1221,7 @@ export async function completeTenantOnboarding(params: {
       whatsappNumber: (data.whatsappNumber || '').trim(),
       onboardingCompletedAt: new Date().toISOString(),
       nicheAnswers: data.nicheAnswers,
+      ...(paymentSummary ? { paymentMethods: paymentSummary } : {}),
       units: savedUnits.map((u) => ({
         id: u.id,
         name: u.name,
