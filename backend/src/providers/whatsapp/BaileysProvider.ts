@@ -784,6 +784,20 @@ export class BaileysProvider implements IWhatsAppProvider {
           lastInteractionAt: new Date(),
         },
       });
+    } else if (
+      pushName &&
+      pushName.trim().length >= 2 &&
+      !/^[\s+\d()\-]+$/.test(pushName.trim()) &&
+      (!contact.name ||
+        /^[\s+\d()\-]+$/.test(contact.name.trim()) ||
+        contact.name.trim() === contact.phone.trim() ||
+        /^cliente(\s+whatsapp)?$/i.test(contact.name.trim()))
+    ) {
+      // Enrich legacy/outbound-created phone-only contact with the real WhatsApp pushName
+      contact = await prisma.contact.update({
+        where: { id: contact.id },
+        data: { name: pushName.trim() },
+      });
     }
 
     // Cache remoteJid for contact's stored phone digits as well

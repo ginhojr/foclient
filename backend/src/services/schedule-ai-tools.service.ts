@@ -1,5 +1,10 @@
+import { prisma } from '../lib/prisma';
 import {
+  classifyClientName,
   ConversationAIContext,
+  extractClientNameFromProfileReply,
+  extractProblemDescriptionFromMessage,
+  extractVehicleInfoFromMessage,
   PresentedOption,
 } from './conversation-context.service';
 import {
@@ -117,20 +122,48 @@ const MONTH_MAP: Record<string, number> = {
 };
 
 /**
- * Intelligent Portuguese date extractor:
- * Supports YYYY-MM-DD, DD/MM(/YYYY), "5 de dezembro (de 2026)", "dia 03", "dia 10",
- * "hoje", "amanhã", "depois de amanhã", and weekdays ("segunda".."sábado").
+ * Splits a multi-line batched WhatsApp message or a self-correction sentence
+ * ("Quero dia 29\nNa verdade prefiro dia 30") into ordered segments from LAST to FIRST
+ * so the customer's latest intent always overrides an earlier cancelled thought.
  */
-export function extractDateFromMessage(normMsg: string): string | null {
+function splitSelfCorrectionSegmentsLatestFirst(normMsg: string): string[] {
+  const rawLines = normMsg
+    .split(/[\r\n]+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const clauses: string[] = [];
+  for (const line of rawLines) {
+    const parts = line
+      .split(/\b(?:na\s+verdade|mudei\s+de\s+ideia|quis\s+dizer|esquece|ops|opa|desculpa,\s*(?:quero|prefiro|melhor)|melhor\s+(?:dia|as|no|na|a|o)|prefiro\s+(?:dia|as|no|na|a|o))\b/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (parts.length > 1) {
+      clauses.push(...parts);
+    } else {
+      clauses.push(line);
+    }
+  }
+  const uniqueReversed = clauses.reverse();
+  if (!uniqueReversed.includes(normMsg)) {
+    uniqueReversed.push(normMsg);
+  }
+  return uniqueReversed;
+}
+
+function extractSingleDateFromSegment(seg: string): string | null {
   const today = getTodayBrazilParts();
 
   // 1. Explicit YYYY-MM-DD
-  const isoMatch = normMsg.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
-  if (isoMatch) return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+  const isoMatches = Array.from(seg.matchAll(/\b(20\d{2})-(\d{2})-(\d{2})\b/g));
+  if (isoMatches.length > 0) {
+    const last = isoMatches[isoMatches.length - 1];
+    return `${last[1]}-${last[2]}-${last[3]}`;
+  }
 
-  // 2. Explicit DD/MM(/YYYY)
-  const brMatch = normMsg.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/);
-  if (brMatch) {
+  // 2. Explicit DD/MM(/YYYY) — pick LAST occurrence if multiple
+  const brMatches = Array.from(seg.matchAll(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/g));
+  if (brMatches.length > 0) {
+    const brMatch = brMatches[brMatches.length - 1];
     const day = Number(brMatch[1]);
     const month = Number(brMatch[2]);
     let year = brMatch[3]
@@ -146,12 +179,14 @@ export function extractDateFromMessage(normMsg: string): string | null {
     }
   }
 
-  // 3. Natural Portuguese "5 de dezembro (de 2026)" or "dia 5 de dezembro"
+  // 3. Natural Portuguese "5 de dezembro (de 2026)" or "dia 5 de dezembro" — pick LAST occurrence
   const monthRegex = new RegExp(
-    `\\b(?:dia\\s+)?(\\d{1,2})\\s+de\\s+(${Object.keys(MONTH_MAP).join('|')})(?:\\s+de\\s+(20\\d{2}))?\\b`
+    `\\b(?:dia\\s+)?(\\d{1,2})\\s+de\\s+(${Object.keys(MONTH_MAP).join('|')})(?:\\s+de\\s+(20\\d{2}))?\\b`,
+    'g'
   );
-  const natMonthMatch = normMsg.match(monthRegex);
-  if (natMonthMatch) {
+  const natMatches = Array.from(seg.matchAll(monthRegex));
+  if (natMatches.length > 0) {
+    const natMonthMatch = natMatches[natMatches.length - 1];
     const day = Number(natMonthMatch[1]);
     const month = MONTH_MAP[natMonthMatch[2]];
     let year = natMonthMatch[3] ? Number(natMonthMatch[3]) : today.year;
@@ -163,9 +198,10 @@ export function extractDateFromMessage(normMsg: string): string | null {
     }
   }
 
-  // 4. Relative "dia 03", "dia 10", "para o dia 5" (WITHOUT month!) -> resolves to current/next month!
-  const bareDayMatch = normMsg.match(/\bdia\s+(\d{1,2})\b/);
-  if (bareDayMatch) {
+  // 4. Relative "dia 03", "dia 10", "para o dia 5" (WITHOUT month!) — pick LAST occurrence
+  const bareDayMatches = Array.from(seg.matchAll(/\bdia\s+(\d{1,2})\b/g));
+  if (bareDayMatches.length > 0) {
+    const bareDayMatch = bareDayMatches[bareDayMatches.length - 1];
     const day = Number(bareDayMatch[1]);
     if (day >= 1 && day <= 31) {
       let month = today.month;
@@ -181,9 +217,9 @@ export function extractDateFromMessage(normMsg: string): string | null {
     }
   }
 
-  if (normMsg.includes('depois de amanha')) return getTodayBrazilDateStr(2);
-  if (normMsg.includes('amanha')) return getTodayBrazilDateStr(1);
-  if (normMsg.includes('hoje')) return getTodayBrazilDateStr(0);
+  if (seg.includes('depois de amanha')) return getTodayBrazilDateStr(2);
+  if (seg.includes('amanha')) return getTodayBrazilDateStr(1);
+  if (seg.includes('hoje')) return getTodayBrazilDateStr(0);
 
   const weekdays: { kw: string; targetDay: number }[] = [
     { kw: 'domingo', targetDay: 0 },
@@ -195,20 +231,200 @@ export function extractDateFromMessage(normMsg: string): string | null {
     { kw: 'sabado', targetDay: 6 },
   ];
 
+  // Avoid confusing "primeira/segunda semana" with weekday "segunda" or "quarta semana" with "quarta"!
+  const cleanedForWeekday = seg.replace(
+    /\b(primeira|segunda|terceira|quarta|quinta|ultima)\s+semana\b/g,
+    ''
+  );
+  let lastWeekdayIdx = -1;
+  let lastWeekdayTarget: number | null = null;
   for (const w of weekdays) {
-    if (normMsg.includes(w.kw)) {
-      const nowToday = buildBrazilDateTime(getTodayBrazilDateStr(0), '12:00');
-      const currentDow = nowToday.getUTCDay();
-      let diff = w.targetDay - currentDow;
-      if (diff <= 0) diff += 7;
-      return getTodayBrazilDateStr(diff);
+    const idx = cleanedForWeekday.lastIndexOf(w.kw);
+    if (idx > lastWeekdayIdx) {
+      lastWeekdayIdx = idx;
+      lastWeekdayTarget = w.targetDay;
+    }
+  }
+  if (lastWeekdayTarget !== null) {
+    const nowToday = buildBrazilDateTime(getTodayBrazilDateStr(0), '12:00');
+    const currentDow = nowToday.getUTCDay();
+    let diff = lastWeekdayTarget - currentDow;
+    if (diff <= 0) diff += 7;
+    return getTodayBrazilDateStr(diff);
+  }
+
+  return null;
+}
+
+/**
+ * Intelligent Portuguese date extractor (multi-message & self-correction aware):
+ * Always honors the customer's LATEST mentioned date.
+ */
+export function extractDateFromMessage(normMsg: string): string | null {
+  for (const seg of splitSelfCorrectionSegmentsLatestFirst(normMsg)) {
+    const found = extractSingleDateFromSegment(seg);
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * Parses natural PT-BR date ranges/periods such as:
+ * "primeira semana de janeiro", "segunda semana de fevereiro", "início/meio/final de janeiro",
+ * "semana que vem", "próxima semana", "mês que vem", "em janeiro", "mais pra frente".
+ */
+export function extractDateRangeStartFromMessage(
+  normMsg: string,
+  ctx?: ConversationAIContext
+): { startFromDateStr: string; label: string } | null {
+  const today = getTodayBrazilParts();
+  const monthKeys = Object.keys(MONTH_MAP).join('|');
+
+  for (const seg of splitSelfCorrectionSegmentsLatestFirst(normMsg)) {
+    // 1. "<ordinal> semana de <mês>" / "início|meio|final de <mês>"
+    const weekOfMonthMatch = seg.match(
+      new RegExp(
+        `\\b(primeira|1a|1ª|segunda|2a|2ª|terceira|3a|3ª|quarta|4a|4ª|ultima|inicio|comeco|meio|meados|final|fim)\\s+(?:semana\\s+)?(?:de\\s+)?(${monthKeys})(?:\\s+de\\s+(20\\d{2}))?\\b`
+      )
+    );
+    if (weekOfMonthMatch) {
+      const qual = weekOfMonthMatch[1];
+      const monthWord = weekOfMonthMatch[2];
+      const month = MONTH_MAP[monthWord];
+      let year = weekOfMonthMatch[3] ? Number(weekOfMonthMatch[3]) : today.year;
+      if (!weekOfMonthMatch[3] && (month < today.month || seg.includes('ano que vem'))) {
+        year += 1;
+      }
+      let startDay = 1;
+      let qualLabel = `a primeira semana de ${monthWord}`;
+      if (['segunda', '2a', '2ª'].includes(qual)) {
+        startDay = 8;
+        qualLabel = `a segunda semana de ${monthWord}`;
+      } else if (['terceira', '3a', '3ª'].includes(qual)) {
+        startDay = 15;
+        qualLabel = `a terceira semana de ${monthWord}`;
+      } else if (['meio', 'meados'].includes(qual)) {
+        startDay = 14;
+        qualLabel = `o meio de ${monthWord}`;
+      } else if (['quarta', '4a', '4ª', 'ultima', 'final', 'fim'].includes(qual)) {
+        startDay = 22;
+        qualLabel = `o final de ${monthWord}`;
+      } else if (['inicio', 'comeco'].includes(qual)) {
+        startDay = 1;
+        qualLabel = `o início de ${monthWord}`;
+      }
+      const iso = `${year}-${String(month).padStart(2, '0')}-${String(startDay).padStart(2, '0')}`;
+      return { startFromDateStr: iso, label: `${qualLabel} de ${year}` };
+    }
+
+    // 2. "em janeiro" / "para janeiro" / "pra janeiro" / "no mes de janeiro" (without explicit day!)
+    const bareMonthMatch = seg.match(
+      new RegExp(`\\b(?:em|para|pra|no\\s+mes\\s+de|mes\\s+de)\\s+(${monthKeys})(?:\\s+de\\s+(20\\d{2}))?\\b`)
+    );
+    if (bareMonthMatch && !extractSingleDateFromSegment(seg)) {
+      const monthWord = bareMonthMatch[1];
+      const month = MONTH_MAP[monthWord];
+      let year = bareMonthMatch[2] ? Number(bareMonthMatch[2]) : today.year;
+      if (!bareMonthMatch[2] && (month < today.month || seg.includes('ano que vem'))) {
+        year += 1;
+      }
+      const startDay = year === today.year && month === today.month ? today.day : 1;
+      const iso = `${year}-${String(month).padStart(2, '0')}-${String(startDay).padStart(2, '0')}`;
+      return { startFromDateStr: iso, label: `${monthWord} de ${year}` };
+    }
+
+    // 3. "daqui a duas semanas" / "daqui a 2 semanas"
+    if (/\b(daqui\s+a\s+(?:duas|2)\s+semanas|daqui\s+duas\s+semanas)\b/.test(seg)) {
+      const nowToday = buildBrazilDateTime(today.dateStr, '12:00');
+      const dow = nowToday.getUTCDay();
+      const daysToNextMon = ((8 - dow) % 7) || 7;
+      return {
+        startFromDateStr: getTodayBrazilDateStr(daysToNextMon + 7),
+        label: 'daqui a duas semanas',
+      };
+    }
+
+    // 4. "semana que vem" / "próxima semana"
+    if (/\b(semana\s+que\s+vem|proxima\s+semana|na\s+outra\s+semana)\b/.test(seg)) {
+      const nowToday = buildBrazilDateTime(today.dateStr, '12:00');
+      const dow = nowToday.getUTCDay();
+      const daysToNextMon = ((8 - dow) % 7) || 7;
+      const extra = seg.includes('na outra semana') ? 7 : 0;
+      return {
+        startFromDateStr: getTodayBrazilDateStr(daysToNextMon + extra),
+        label: extra > 0 ? 'a outra semana' : 'a próxima semana',
+      };
+    }
+
+    // 5. "mês que vem" / "próximo mês"
+    if (/\b(mes\s+que\s+vem|proximo\s+mes)\b/.test(seg)) {
+      let month = today.month + 1;
+      let year = today.year;
+      if (month > 12) {
+        month = 1;
+        year += 1;
+      }
+      return {
+        startFromDateStr: `${year}-${String(month).padStart(2, '0')}-01`,
+        label: 'o próximo mês',
+      };
+    }
+
+    // 6. "ano que vem"
+    if (/\bano\s+que\s+vem\b/.test(seg)) {
+      return {
+        startFromDateStr: `${today.year + 1}-01-01`,
+        label: `o início de ${today.year + 1}`,
+      };
+    }
+
+    // 7. "mais pra frente" / "outras datas" / "outra semana" / "próximas datas" / "depois disso"
+    if (
+      /\b(mais\s+pra\s+frente|mais\s+para\s+frente|outras?\s+datas?|proximas?\s+datas?|outra\s+semana|depois\s+disso|semana\s+seguinte)\b/.test(
+        seg
+      )
+    ) {
+      const existingDates = (ctx?.presentedOptions ?? [])
+        .filter((o) => o.type === 'slot' && o.date)
+        .map((o) => o.date!)
+        .sort();
+      if (existingDates.length > 0) {
+        const lastDate = buildBrazilDateTime(existingDates[existingDates.length - 1], '12:00');
+        const nextDay = new Date(lastDate.getTime() + 86400000);
+        const parts = new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'America/Sao_Paulo',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).formatToParts(nextDay);
+        const iso = `${parts.find((p) => p.type === 'year')?.value}-${parts.find((p) => p.type === 'month')?.value}-${parts.find((p) => p.type === 'day')?.value}`;
+        return { startFromDateStr: iso, label: 'datas mais adiante' };
+      }
+      return { startFromDateStr: getTodayBrazilDateStr(7), label: 'a próxima semana' };
     }
   }
 
   return null;
 }
 
-export function extractTimeFromMessage(normMsg: string): string | null {
+export function extractPreferredPeriod(
+  normMsg: string
+): 'morning' | 'afternoon' | 'evening' | null {
+  for (const seg of splitSelfCorrectionSegmentsLatestFirst(normMsg)) {
+    if (/\b(de\s+tarde|a\s+tarde|pela\s+tarde|periodo\s+da\s+tarde|horario\s+da\s+tarde|tarde)\b/.test(seg) && !/\bboa\s+tarde\b/.test(seg)) {
+      return 'afternoon';
+    }
+    if (/\b(de\s+manha|pela\s+manha|periodo\s+da\s+manha|horario\s+da\s+manha|manha)\b/.test(seg)) {
+      return 'morning';
+    }
+    if (/\b(a\s+noite|de\s+noite|final\s+do\s+dia|fim\s+do\s+dia|fim\s+da\s+tarde)\b/.test(seg) && !/\bboa\s+noite\b/.test(seg)) {
+      return 'evening';
+    }
+  }
+  return null;
+}
+
+function extractSingleTimeFromSegment(seg: string): string | null {
   const spokenMap: Record<string, number> = {
     sete: 7,
     oito: 8,
@@ -225,22 +441,23 @@ export function extractTimeFromMessage(normMsg: string): string | null {
     dezoito: 18,
   };
   for (const [word, h] of Object.entries(spokenMap)) {
-    if (normMsg.includes(`${word} e meia`)) {
+    if (seg.includes(`${word} e meia`)) {
       return `${String(h).padStart(2, '0')}:30`;
     }
     // Require an explicit time marker ("às dez", "dez horas", "para as oito") so "oito lentes" or "dez por cento" NEVER match!
     if (
       new RegExp(`\\b(?:as|para\\s+as|das|horario\\s+das?)\\s+${word}(?:\\s+horas?)?\\b`).test(
-        normMsg
+        seg
       ) ||
-      new RegExp(`\\b${word}\\s+horas?\\b`).test(normMsg)
+      new RegExp(`\\b${word}\\s+horas?\\b`).test(seg)
     ) {
       return `${String(h).padStart(2, '0')}:00`;
     }
   }
 
-  const m1 = normMsg.match(/\b(\d{1,2})\s*(?::|h)\s*(\d{2})?\b/);
-  if (m1) {
+  const m1All = Array.from(seg.matchAll(/\b(\d{1,2})\s*(?::|h)\s*(\d{2})?\b/g));
+  if (m1All.length > 0) {
+    const m1 = m1All[m1All.length - 1];
     const h = Number(m1[1]);
     const min = m1[2] ? Number(m1[2]) : 0;
     if (h >= 0 && h <= 23 && min >= 0 && min <= 59) {
@@ -248,12 +465,23 @@ export function extractTimeFromMessage(normMsg: string): string | null {
     }
   }
 
-  const m2 = normMsg.match(/\b(?:as|para\s+as|horario\s+das?)\s+(\d{1,2})\s*(?:horas?)?\b/);
-  if (m2) {
+  const m2All = Array.from(
+    seg.matchAll(/\b(?:as|para\s+as|horario\s+das?)\s+(\d{1,2})\s*(?:horas?)?\b/g)
+  );
+  if (m2All.length > 0) {
+    const m2 = m2All[m2All.length - 1];
     const h = Number(m2[1]);
     if (h >= 6 && h <= 22) {
       return `${String(h).padStart(2, '0')}:00`;
     }
+  }
+  return null;
+}
+
+export function extractTimeFromMessage(normMsg: string): string | null {
+  for (const seg of splitSelfCorrectionSegmentsLatestFirst(normMsg)) {
+    const found = extractSingleTimeFromSegment(seg);
+    if (found) return found;
   }
   return null;
 }
@@ -464,6 +692,10 @@ export function isScheduleIntentMessage(
     return false;
   }
 
+  if (ctx?.awaiting === 'collect_client_profile') {
+    return true;
+  }
+
   if (
     ctx &&
     (ctx.awaiting === 'select_date_or_slot' ||
@@ -474,8 +706,13 @@ export function isScheduleIntentMessage(
       isAffirmativeResponse(norm) ||
       isReserveIntent(norm) ||
       extractDateFromMessage(norm) !== null ||
+      extractDateRangeStartFromMessage(norm, ctx) !== null ||
+      extractPreferredPeriod(norm) !== null ||
       extractTimeFromMessage(norm) !== null ||
-      extractMenuOptionIndex(norm) !== null
+      extractMenuOptionIndex(norm) !== null ||
+      /\b(outro\s+dia|outra\s+data|outra\s+semana|mais\s+pra\s+frente|mudei\s+de\s+ideia|na\s+verdade|trocar|mudar|alterar|prefiro|lista\s+de\s+cima|mensagem\s+de\s+cima|primeira\s+lista|de\s+baixo|item\s+\d{1,2}|opcao\s+\d{1,2})\b/.test(
+        norm
+      )
     ) {
       return true;
     }
@@ -485,8 +722,10 @@ export function isScheduleIntentMessage(
     /\b(agendar|agendamento|marcar|reservar|reserva|horarios?|disponibilidade|dia\s+livre|vaga|vagas|encaixe|reagendar|remarcar|mudar\s+(?:de\s+)?horario|trocar\s+(?:de\s+)?horario|alterar\s+(?:de\s+)?horario|cancelar\s+(?:agendamento|consulta|horario|meu|compromisso)|meus?\s+agendamentos?|minhas?\s+consultas?|meus?\s+horarios?|consulta\s+marcada)\b/;
 
   const hasDateAndAvailabilityAsk =
-    extractDateFromMessage(norm) !== null &&
-    /\b(dispon\w*|livre|livres|vaga|vagas|horario|horarios|atendem|passar|consigo)\b/.test(norm);
+    (extractDateFromMessage(norm) !== null || extractDateRangeStartFromMessage(norm, ctx) !== null) &&
+    /\b(dispon\w*|livre|livres|vaga|vagas|horario|horarios|atendem|passar|consigo|tem\s+algum|pode\s+ser)\b/.test(
+      norm
+    );
 
   return (
     keywordRegex.test(norm) ||
@@ -507,6 +746,7 @@ async function fetchNextThreeAvailableDates(params: {
   serviceId?: string | null;
   professionalId?: string | null;
   unitId?: string | null;
+  periodFilter?: 'morning' | 'afternoon' | 'evening' | null;
 }) {
   return findNextAvailableDates({
     tenantId: params.tenantId,
@@ -517,11 +757,26 @@ async function fetchNextThreeAvailableDates(params: {
     maxDates: 3,
     maxSlotsPerDay: 4,
     maxHorizonDays: 14,
+    periodFilter: params.periodFilter ?? null,
   });
+}
+
+function replacePresentedSlotOptions(
+  ctx: ConversationAIContext,
+  nextOptions: PresentedOption[],
+  label?: string | null
+) {
+  if (ctx.presentedOptions.some((o) => o.type === 'slot')) {
+    ctx.previousPresentedOptions = [...ctx.presentedOptions];
+    ctx.previousPresentedOptionsLabel = ctx.presentedOptionsLabel ?? null;
+  }
+  ctx.presentedOptions = nextOptions;
+  ctx.presentedOptionsLabel = label ?? null;
 }
 
 export interface PresentedSlotResolution {
   chosenOption?: PresentedOption;
+  resolvedFromPreviousList?: boolean;
   ambiguous?: {
     num: number;
     optionByDay: PresentedOption;
@@ -530,59 +785,80 @@ export interface PresentedSlotResolution {
 }
 
 /**
- * Resolves a numeric reply against presented slot options, detecting when a bare
- * number (e.g. "3") collides between an option index (e.g. 3 -> 05/12) and a
- * day of the month (e.g. dia 03 -> 03/12) in a date-selection prompt.
+ * Resolves a numeric/option reply against presented slot options (multi-line & self-correction aware).
+ * - By default ALWAYS resolves against the LATEST presented list (`ctx.presentedOptions`).
+ * - If the customer explicitly references the upper/previous list ("da lista de cima", "da primeira lista"),
+ *   resolves cleanly against `ctx.previousPresentedOptions`!
+ * - Detects bare-number collisions between option index and day of month in date-selection prompts.
  */
 export function resolvePresentedSlotOption(
   normMsg: string,
   ctx: ConversationAIContext
 ): PresentedSlotResolution {
-  if (ctx.presentedOptions.length === 0) return {};
+  const wantsPreviousList =
+    /\b(lista\s+de\s+cima|mensagem\s+de\s+cima|primeira\s+lista|lista\s+anterior|opcoes\s+anteriores|de\s+cima|a\s+primeira\s+opcao\s+de\s+datas|opcoes\s+de\s+cima)\b/.test(
+      normMsg
+    ) &&
+    Array.isArray(ctx.previousPresentedOptions) &&
+    ctx.previousPresentedOptions.length > 0;
 
-  const explicitOptMatch = normMsg.match(
-    /^(?:(?:quero\s+a\s+|a\s+)?(?:opcao|numero|item)\s+)(\d{1,2})\.?$/
-  );
-  if (explicitOptMatch) {
-    const idx = Number(explicitOptMatch[1]);
-    return { chosenOption: ctx.presentedOptions.find((o) => o.index === idx) };
-  }
+  const pool = wantsPreviousList ? ctx.previousPresentedOptions! : ctx.presentedOptions;
+  if (pool.length === 0) return {};
 
-  const bareNumMatch = normMsg.match(/^(\d{1,2})\.?$/);
-  if (!bareNumMatch) {
-    const spokenIdx = extractMenuOptionIndex(normMsg);
-    if (spokenIdx !== null) {
-      return { chosenOption: ctx.presentedOptions.find((o) => o.index === spokenIdx) };
-    }
-    return {};
-  }
+  // Check segments from LAST to FIRST so self-corrections ("quero 3\nmelhor 8") pick 8!
+  const segments = splitSelfCorrectionSegmentsLatestFirst(normMsg);
+  for (const seg of segments) {
+    const cleanSeg = seg.replace(/[!?.,;:]+/g, ' ').replace(/\s+/g, ' ').trim();
 
-  const num = Number(bareNumMatch[1]);
-  const optionByIndex = ctx.presentedOptions.find((o) => o.index === num);
-
-  const distinctDates = new Set(
-    ctx.presentedOptions.filter((o) => o.type === 'slot' && o.date).map((o) => o.date!)
-  );
-  const isDateSelectionPrompt =
-    ctx.awaiting === 'select_date_or_slot' &&
-    Boolean(ctx.pendingTime) &&
-    distinctDates.size > 1 &&
-    distinctDates.size === ctx.presentedOptions.length &&
-    ctx.presentedOptions.every((o) => o.type === 'slot' && Boolean(o.date) && o.time === ctx.pendingTime);
-
-  if (isDateSelectionPrompt && num >= 1 && num <= 31) {
-    const optionByDay = ctx.presentedOptions.find(
-      (o) => o.date && Number(o.date.split('-')[2]) === num
+    // Explicit reference inside sentence: "quero o item 8", "pode ser o 8", "opção 8", "o 8 de baixo", "número 8"
+    const embeddedOptMatch = cleanSeg.match(
+      /\b(?:opcao|numero|item)\s+(\d{1,2})\b|\b(?:quero|pode\s+ser|escolho|fico\s+com|vou\s+querer|prefiro|marca|agendar?)\s+(?:a\s+|o\s+)?(?:opcao\s+|item\s+|numero\s+)?(\d{1,2})\b(?:\s+(?:de\s+baixo|de\s+cima|da\s+segunda|da\s+primeira))?/
     );
-    if (optionByIndex && optionByDay && optionByIndex.date !== optionByDay.date) {
-      return { ambiguous: { num, optionByDay, optionByIndex } };
+    if (embeddedOptMatch) {
+      const idx = Number(embeddedOptMatch[1] || embeddedOptMatch[2]);
+      const opt = pool.find((o) => o.index === idx);
+      if (opt) return { chosenOption: opt, resolvedFromPreviousList: wantsPreviousList };
     }
-    if (!optionByIndex && optionByDay) {
-      return { chosenOption: optionByDay };
+
+    const bareNumMatch = cleanSeg.match(/^(\d{1,2})$/);
+    if (bareNumMatch) {
+      const num = Number(bareNumMatch[1]);
+      const optionByIndex = pool.find((o) => o.index === num);
+
+      const distinctDates = new Set(
+        pool.filter((o) => o.type === 'slot' && o.date).map((o) => o.date!)
+      );
+      const isDateSelectionPrompt =
+        !wantsPreviousList &&
+        ctx.awaiting === 'select_date_or_slot' &&
+        Boolean(ctx.pendingTime) &&
+        distinctDates.size > 1 &&
+        distinctDates.size === pool.length &&
+        pool.every((o) => o.type === 'slot' && Boolean(o.date) && o.time === ctx.pendingTime);
+
+      if (isDateSelectionPrompt && num >= 1 && num <= 31) {
+        const optionByDay = pool.find((o) => o.date && Number(o.date.split('-')[2]) === num);
+        if (optionByIndex && optionByDay && optionByIndex.date !== optionByDay.date) {
+          return { ambiguous: { num, optionByDay, optionByIndex } };
+        }
+        if (!optionByIndex && optionByDay) {
+          return { chosenOption: optionByDay };
+        }
+      }
+
+      if (optionByIndex) {
+        return { chosenOption: optionByIndex, resolvedFromPreviousList: wantsPreviousList };
+      }
+    }
+
+    const spokenIdx = extractMenuOptionIndex(cleanSeg);
+    if (spokenIdx !== null) {
+      const opt = pool.find((o) => o.index === spokenIdx);
+      if (opt) return { chosenOption: opt, resolvedFromPreviousList: wantsPreviousList };
     }
   }
 
-  return { chosenOption: optionByIndex };
+  return {};
 }
 
 export async function handleAIScheduleTool(params: {
@@ -594,8 +870,21 @@ export async function handleAIScheduleTool(params: {
   contactId?: string | null;
   contactName?: string;
   contactPhone?: string;
+  segmentProfile?: 'clinic' | 'optics' | 'auto' | 'beauty' | 'realestate' | 'general';
 }): Promise<AIScheduleActionResult> {
   const { ctx } = params;
+  const segmentProfile = params.segmentProfile ?? 'clinic';
+  const profIcon =
+    segmentProfile === 'auto'
+      ? '👨‍🔧'
+      : segmentProfile === 'optics'
+        ? '👓'
+        : segmentProfile === 'realestate'
+          ? '🏠'
+          : segmentProfile === 'general'
+            ? '⚖️'
+            : '👩‍⚕️';
+
   if (!isScheduleIntentMessage(params.userMessage, ctx)) {
     return { handled: false };
   }
@@ -633,48 +922,63 @@ export async function handleAIScheduleTool(params: {
   let explicitService: (typeof services)[number] | undefined;
   let bestSvcScore = 0;
 
-  for (const s of services) {
-    const sNorm = normalizeText(s.name);
-    let score = 0;
-    if (norm.includes(sNorm)) score += 20;
-    if (wantsGeneralOrInitial && (sNorm.includes('geral') || sNorm.includes('triagem'))) {
-      score += 15;
-    }
-    // Keep short meaningful tokens with digits (like "3d") or acronyms ("dsd"), plus normal words > 3 chars
-    const tokens = sNorm
-      .split(/[\s/]+/)
-      .filter((t) => ((t.length > 3 || /\d/.test(t) || t === 'dsd') && !SERVICE_MATCH_STOPWORDS.has(t)));
-    for (const t of tokens) {
-      if (new RegExp(`\\b${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(norm) || (t.length >= 5 && norm.includes(t))) {
-        score += t === '3d' ? 12 : 5;
+  const scoreServicesInText = (hay: string) => {
+    let localBest: (typeof services)[number] | undefined;
+    let localBestScore = 0;
+    for (const s of services) {
+      const sNorm = normalizeText(s.name);
+      let score = 0;
+      if (hay.includes(sNorm)) score += 20;
+      if (wantsGeneralOrInitial && (sNorm.includes('geral') || sNorm.includes('triagem'))) {
+        score += 15;
+      }
+      const tokens = sNorm
+        .split(/[\s/]+/)
+        .filter((t) => ((t.length > 3 || /\d/.test(t) || t === 'dsd') && !SERVICE_MATCH_STOPWORDS.has(t)));
+      for (const t of tokens) {
+        if (new RegExp(`\\b${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(hay) || (t.length >= 5 && hay.includes(t))) {
+          score += t === '3d' ? 12 : 5;
+        }
+      }
+      // Common multi-niche synonyms / typos (Odonto, Mecânica, Ótica, Estética, Imobiliária)
+      if (sNorm.includes('siso') && /\b(siso|arrancar\s+(?:o\s+)?dente|extrair)\b/.test(hay)) score += 10;
+      if (sNorm.includes('limpeza') && !sNorm.includes('pele') && /\b(limp\w*|linpeza|profilax\w*|tartaro)\b/.test(hay)) score += 10;
+      if (sNorm.includes('limpeza de pele') && /\b(limpeza\s+de\s+pele|cravo|espinha|facial)\b/.test(hay)) score += 12;
+      if (sNorm.includes('clareamento') && /\b(claream\w*|clarement\w*|clariament\w*|branquear)\b/.test(hay)) score += 10;
+      if (sNorm.includes('restauracao') && /\b(restaur\w*|obturac\w*|resina)\b/.test(hay)) score += 10;
+      if (sNorm.includes('aparelho') && /\b(aparelho\w*|invisalign|alinhador\w*|autoligado|ortodont\w*)\b/.test(hay)) score += 10;
+      if (sNorm.includes('implante') && /\b(implant\w*)\b/.test(hay)) score += 10;
+      if (sNorm.includes('protese') && /\b(protese\w*|protocolo|dentadura)\b/.test(hay)) score += 10;
+      if (sNorm.includes('lentes') && /\b(lentes?|porcelana|faceta\w*)\b/.test(hay)) score += 10;
+      if (sNorm.includes('oleo') && /\b(oleo|filtro\w*|troca\s+de\s+oleo)\b/.test(hay)) score += 12;
+      if (sNorm.includes('revisao') && /\b(revisao|preventiva|freio\w*|suspensao|barulho|scanner|diagnostico)\b/.test(hay)) score += 10;
+      if (sNorm.includes('alinhamento') && /\b(alinhamento|balanceamento|geometria|cambagem)\b/.test(hay)) score += 12;
+      if (sNorm.includes('pneu') && /\b(pneu|pneus|rodizio)\b/.test(hay)) score += 12;
+      if (sNorm.includes('exame de vista') && /\b(exame\s+de\s+vista|optometr\w*|medir\s+grau|fazer\s+exame)\b/.test(hay)) score += 12;
+      if (sNorm.includes('armacao') && /\b(armacao|armacoes|oculos|multifocal|antirreflexo|orcamento\s+de\s+lente)\b/.test(hay)) score += 10;
+      if (sNorm.includes('toxina') && /\b(botox|toxina|botulinica|rugas)\b/.test(hay)) score += 12;
+      if (sNorm.includes('drenagem') && /\b(drenagem|linfatica)\b/.test(hay)) score += 12;
+      if (sNorm.includes('visita') && /\b(visita|visitar|conhecer\s+o\s+imovel|ver\s+o\s+apartamento|ver\s+a\s+cobertura)\b/.test(hay)) score += 12;
+      if (sNorm.includes('proposta') && /\b(proposta|financiamento|fechar\s+negocio)\b/.test(hay)) score += 12;
+
+      if (score > localBestScore) {
+        localBestScore = score;
+        localBest = s;
       }
     }
-    // Common multi-niche synonyms / typos (Odonto, Mecânica, Ótica, Estética, Imobiliária)
-    if (sNorm.includes('siso') && /\b(siso|arrancar\s+(?:o\s+)?dente|extrair)\b/.test(norm)) score += 10;
-    if (sNorm.includes('limpeza') && !sNorm.includes('pele') && /\b(limp\w*|linpeza|profilax\w*|tartaro)\b/.test(norm)) score += 10;
-    if (sNorm.includes('limpeza de pele') && /\b(limpeza\s+de\s+pele|cravo|espinha|facial)\b/.test(norm)) score += 12;
-    if (sNorm.includes('clareamento') && /\b(claream\w*|clarement\w*|clariament\w*|branquear)\b/.test(norm)) score += 10;
-    if (sNorm.includes('restauracao') && /\b(restaur\w*|obturac\w*|resina)\b/.test(norm)) score += 10;
-    if (sNorm.includes('aparelho') && /\b(aparelho\w*|invisalign|alinhador\w*|autoligado|ortodont\w*)\b/.test(norm)) score += 10;
-    if (sNorm.includes('implante') && /\b(implant\w*)\b/.test(norm)) score += 10;
-    if (sNorm.includes('protese') && /\b(protese\w*|protocolo|dentadura)\b/.test(norm)) score += 10;
-    if (sNorm.includes('lentes') && /\b(lentes?|porcelana|faceta\w*)\b/.test(norm)) score += 10;
-    if (sNorm.includes('oleo') && /\b(oleo|filtro\w*|troca\s+de\s+oleo)\b/.test(norm)) score += 12;
-    if (sNorm.includes('revisao') && /\b(revisao|preventiva|freio\w*|suspensao|barulho|scanner|diagnostico)\b/.test(norm)) score += 10;
-    if (sNorm.includes('alinhamento') && /\b(alinhamento|balanceamento|geometria|cambagem)\b/.test(norm)) score += 12;
-    if (sNorm.includes('pneu') && /\b(pneu|pneus|rodizio)\b/.test(norm)) score += 12;
-    if (sNorm.includes('exame de vista') && /\b(exame\s+de\s+vista|optometr\w*|medir\s+grau|fazer\s+exame)\b/.test(norm)) score += 12;
-    if (sNorm.includes('armacao') && /\b(armacao|armacoes|oculos|multifocal|antirreflexo|orcamento\s+de\s+lente)\b/.test(norm)) score += 10;
-    if (sNorm.includes('toxina') && /\b(botox|toxina|botulinica|rugas)\b/.test(norm)) score += 12;
-    if (sNorm.includes('drenagem') && /\b(drenagem|linfatica)\b/.test(norm)) score += 12;
-    if (sNorm.includes('visita') && /\b(visita|visitar|conhecer\s+o\s+imovel|ver\s+o\s+apartamento|ver\s+a\s+cobertura)\b/.test(norm)) score += 12;
-    if (sNorm.includes('proposta') && /\b(proposta|financiamento|fechar\s+negocio)\b/.test(norm)) score += 12;
+    return { svc: localBest, score: localBestScore };
+  };
 
-    if (score > bestSvcScore) {
-      bestSvcScore = score;
-      explicitService = s;
+  // Evaluate segments from LAST to FIRST so "Quero limpeza\nNa verdade prefiro clareamento" selects Clareamento!
+  for (const seg of splitSelfCorrectionSegmentsLatestFirst(norm)) {
+    const res = scoreServicesInText(seg);
+    if (res.svc && res.score > 0) {
+      explicitService = res.svc;
+      bestSvcScore = res.score;
+      break;
     }
   }
+  void bestSvcScore;
 
   const pendingService = ctx.pendingServiceId
     ? services.find((s) => s.id === ctx.pendingServiceId)
@@ -682,7 +986,19 @@ export async function handleAIScheduleTool(params: {
   const generalFallback =
     services.find((s) => {
       const n = normalizeText(s.name);
-      return n.includes('geral') || n.includes('triagem');
+      if (segmentProfile === 'auto') {
+        return n.includes('revisao') || n.includes('diagnostico') || n.includes('geral');
+      }
+      if (segmentProfile === 'optics') {
+        return n.includes('consultoria') || n.includes('exame') || n.includes('geral');
+      }
+      if (segmentProfile === 'beauty') {
+        return n.includes('avaliacao') || n.includes('geral');
+      }
+      if (segmentProfile === 'realestate') {
+        return n.includes('visita') || n.includes('atendimento');
+      }
+      return n.includes('geral') || n.includes('triagem') || n.includes('diagnostico');
     }) ?? services[0];
 
   // Check if customer explicitly mentioned a professional name (existing OR non-existent!)
@@ -813,11 +1129,30 @@ export async function handleAIScheduleTool(params: {
         serviceId: s.id,
         serviceName: s.name,
       }));
+      const triageOptionTitle =
+        segmentProfile === 'auto'
+          ? 'Não sei qual serviço / Preciso de avaliação técnica'
+          : segmentProfile === 'optics'
+            ? 'Não sei qual opção / Quero consultoria'
+            : segmentProfile === 'beauty'
+              ? 'Não sei qual procedimento / Avaliação inicial'
+              : segmentProfile === 'realestate'
+                ? 'Quero conversar com um corretor'
+                : segmentProfile === 'general'
+                  ? 'Não sei qual serviço / Diagnóstico inicial'
+                  : 'Não sei / Estou com dor';
+      const triageFooterHint =
+        segmentProfile === 'auto'
+          ? '(se não souber qual serviço escolher, pode me contar o sintoma do carro que eu encaminho para avaliação técnica!)'
+          : segmentProfile === 'clinic'
+            ? '(se não souber ou estiver com dor, é só me dizer que eu te encaminho para a consulta geral de triagem!)'
+            : '(se não souber qual escolher, é só me explicar o que precisa que eu te direciono!)';
+
       if (generalFallback) {
         opts.push({
           index: listToShow.length + 1,
           type: 'service',
-          label: 'Não sei / Estou com dor (Consulta Geral de Triagem)',
+          label: `${triageOptionTitle} (${generalFallback.name})`,
           serviceId: generalFallback.id,
           serviceName: generalFallback.name,
           value: '__triage__',
@@ -838,7 +1173,7 @@ export async function handleAIScheduleTool(params: {
         })
         .join('\n');
       const triageLine = generalFallback
-        ? `\n${listToShow.length + 1}. *Não sei / Estou com dor* (direcionar para *${generalFallback.name}*)`
+        ? `\n${listToShow.length + 1}. *${triageOptionTitle}* (direcionar para *${generalFallback.name}*)`
         : '';
       const keptContextHint =
         preDate || preTime || explicitProfInAll
@@ -855,9 +1190,9 @@ export async function handleAIScheduleTool(params: {
         handled: true,
         actionType: 'AWAITING_TIME_CHOICE',
         replyText:
-          `${keptContextHint}Antes de consultar os horários na agenda, qual serviço ou procedimento você gostaria de agendar?\n\n` +
+          `${keptContextHint}Antes de consultar os horários na agenda, qual serviço você gostaria de agendar?\n\n` +
           `${svcLines}${triageLine}\n\n` +
-          `Pode responder com o *número* ou o *nome do serviço* (se não souber ou estiver com dor, é só me dizer que eu te encaminho para a consulta geral de triagem!).`,
+          `Pode responder com o *número* ou o *nome do serviço* ${triageFooterHint}`,
       };
     }
   }
@@ -1011,7 +1346,12 @@ export async function handleAIScheduleTool(params: {
   }
 
   // Check if customer picked a numbered option ("10", "opção 3", "3.") or bare day ("3")
-  const slotResolution = resolvePresentedSlotOption(norm, ctx);
+  // NEVER hijack "1"/"2" when awaiting booking confirmation ("1. Sim / 2. Alterar") or pre-registration!
+  const allowSlotNumberPick =
+    ctx.awaiting !== 'confirm_booking' && ctx.awaiting !== 'collect_client_profile';
+  const slotResolution = allowSlotNumberPick
+    ? resolvePresentedSlotOption(norm, ctx)
+    : { resolvedFromPreviousList: false };
   if (slotResolution.ambiguous) {
     const { num, optionByDay, optionByIndex } = slotResolution.ambiguous;
     const dayStr = String(num).padStart(2, '0');
@@ -1112,6 +1452,221 @@ export async function handleAIScheduleTool(params: {
     }
   }
 
+  // Detect natural date ranges ("primeira semana de janeiro", "semana que vem", "mais pra frente") and period preference ("à tarde", "de manhã")
+  const dateRange = chosenOption ? null : extractDateRangeStartFromMessage(norm, ctx);
+  const requestedPeriod = extractPreferredPeriod(norm);
+  if (requestedPeriod) {
+    ctx.preferredPeriod = requestedPeriod;
+  }
+
+  // Helper: resolve display client name and build rich confirmation summary
+  const getEffectiveClientName = () =>
+    (ctx.confirmedClientName && ctx.confirmedClientName.trim()) ||
+    (params.contactName && params.contactName.trim()) ||
+    'Cliente WhatsApp';
+
+  const buildBookingSummaryReply = (
+    sumDate: string,
+    sumTime: string,
+    extraIntro = ''
+  ): string => {
+    const clientDisplay = getEffectiveClientName();
+    const vehicleLine =
+      segmentProfile === 'auto' && ctx.vehicleInfo ? `🚗 Veículo: *${ctx.vehicleInfo}*\n` : '';
+    const problemLine =
+      segmentProfile === 'auto' && ctx.problemDescription
+        ? `📝 Relato / Motivo: *${ctx.problemDescription}*\n`
+        : '';
+    return (
+      `${extraIntro}${triageFallbackNotice}Perfeito! Antes de finalizar, confira os dados do seu agendamento:\n\n` +
+      `👤 Cliente: *${clientDisplay}*\n` +
+      vehicleLine +
+      problemLine +
+      `📌 Serviço: *${matchedService?.name ?? 'Atendimento'}* (${matchedService?.durationMinutes ?? 45} min)\n` +
+      `📅 Data: *${formatWeekdayAndDateBr(sumDate)}*\n` +
+      `⏰ Horário: *${sumTime}*\n` +
+      (matchedProfessional ? `${profIcon} Profissional: *${matchedProfessional.name}*\n` : '') +
+      (matchedUnit
+        ? `📍 Unidade: *${matchedUnit.name}*${matchedUnit.address ? ` — ${matchedUnit.address}` : ''}\n`
+        : '') +
+      `\nEstá tudo correto?\n1. Sim, confirmar agendamento\n2. Alterar algum dado`
+    );
+  };
+
+  // Helper: Pre-registration gate BEFORE confirmation summary
+  // Collects missing name (when WhatsApp only has phone), politely confirms ambiguous nicknames ("Juninho JR"),
+  // and for automotive (MECANICA) collects car brand/model/year (without license plate) + brief problem description.
+  const maybeRequestPreRegistration = (
+    targetDate: string,
+    targetTime: string
+  ): AIScheduleActionResult | null => {
+    const currentName = getEffectiveClientName();
+    const nameClass = ctx.clientNameConfirmed
+      ? 'valid_full_name'
+      : classifyClientName(currentName);
+    const needsMissingName = nameClass === 'missing_or_phone';
+    const needsNicknameConfirm = nameClass === 'nickname_unconfirmed';
+    const needsVehicle = segmentProfile === 'auto' && !ctx.vehicleInfo;
+
+    if (!needsMissingName && !needsNicknameConfirm && !needsVehicle) {
+      return null;
+    }
+
+    ctx.pendingServiceId = matchedService?.id ?? null;
+    ctx.pendingServiceName = matchedService?.name ?? 'Atendimento';
+    ctx.pendingProfessionalId = matchedProfessional?.id ?? null;
+    ctx.pendingUnitId = matchedUnit?.id ?? null;
+    ctx.pendingDate = targetDate;
+    ctx.pendingTime = targetTime;
+    ctx.awaiting = 'collect_client_profile';
+
+    const slotHeader = `Reservei temporariamente *${matchedService?.name ?? 'Atendimento'}* em *${formatWeekdayAndDateBr(targetDate)}* às *${targetTime}*!`;
+    const bullets: string[] = [];
+
+    if (needsMissingName) {
+      bullets.push('• Seu *nome completo* para o cadastro');
+    } else if (needsNicknameConfirm) {
+      bullets.push(
+        `• Aqui no WhatsApp aparece o nome *${currentName}* — posso considerar esse nome mesmo ou prefere que eu cadastre com *outro nome*?`
+      );
+    }
+
+    if (needsVehicle) {
+      bullets.push('• *Marca, modelo e ano do veículo* (não precisa informar a placa)');
+      if (!ctx.problemDescription) {
+        bullets.push('• Um breve relato do *problema ou sintoma* do carro (ou se é apenas manutenção preventiva)');
+      }
+    }
+
+    // Single-question phrasing when only nickname confirmation is needed
+    if (!needsMissingName && needsNicknameConfirm && !needsVehicle) {
+      return {
+        handled: true,
+        actionType: 'AWAITING_TIME_CHOICE',
+        replyText:
+          `${slotHeader}\n\n` +
+          `Para finalizar seu pré-cadastro, vi que aqui no WhatsApp aparece *${currentName}*. ` +
+          `Posso considerar esse seu nome mesmo ou você deseja que eu cadastre aqui com outro nome?`,
+      };
+    }
+
+    // Single-question phrasing when only missing name is needed
+    if (needsMissingName && !needsVehicle) {
+      return {
+        handled: true,
+        actionType: 'AWAITING_TIME_CHOICE',
+        replyText:
+          `${slotHeader}\n\n` +
+          `Para concluir seu pré-cadastro antes de confirmar, qual é o seu *nome completo*?`,
+      };
+    }
+
+    return {
+      handled: true,
+      actionType: 'AWAITING_TIME_CHOICE',
+      replyText:
+        `${slotHeader}\n\n` +
+        `Para fazermos seu pré-cadastro rapidinho antes de confirmar, pode me informar:\n` +
+        `${bullets.join('\n')}`,
+    };
+  };
+
+  // 0-profile. HANDLE PRE-REGISTRATION REPLY (Name / Nickname confirmation / Vehicle + Problem)
+  if (ctx.awaiting === 'collect_client_profile' && ctx.pendingDate && ctx.pendingTime) {
+    // Allow changing mind mid-pre-registration (e.g. "Na verdade prefiro dia 06/01 às 14:00")
+    const changingDateMidProfile =
+      Boolean(dateRange) ||
+      (Boolean(dateStr) && dateStr !== ctx.pendingDate) ||
+      (Boolean(timeStr) && timeStr !== ctx.pendingTime) ||
+      /\b(mudei\s+de\s+ideia|outra\s+data|outro\s+dia|outro\s+horario|cancelar)\b/.test(norm);
+
+    if (!changingDateMidProfile) {
+      const currentName = getEffectiveClientName();
+      const currentNameClass = ctx.clientNameConfirmed
+        ? 'valid_full_name'
+        : classifyClientName(currentName);
+
+      // Check if user explicitly accepted their WhatsApp nickname ("pode considerar esse mesmo", "sim", "pode deixar")
+      const acceptsExistingNickname =
+        currentNameClass === 'nickname_unconfirmed' &&
+        /\b(pode\s+considerar|esse\s+mesmo|pode\s+deixar|pode\s+manter|manter\s+esse|usar\s+esse|pode\s+ser\s+esse|sim|esta\s+certo|ta\s+certo|isso\s+mesmo|ok)\b/.test(
+          norm
+        );
+
+      const extractedName = extractClientNameFromProfileReply(params.userMessage);
+      if (extractedName) {
+        ctx.confirmedClientName = extractedName;
+        ctx.clientNameConfirmed = true;
+        if (params.contactId) {
+          await prisma.contact
+            .update({
+              where: { id: params.contactId },
+              data: { name: extractedName },
+            })
+            .catch(() => {});
+        }
+      } else if (acceptsExistingNickname) {
+        ctx.confirmedClientName = currentName;
+        ctx.clientNameConfirmed = true;
+      }
+
+      // Extract vehicle + problem for automotive
+      const veh = extractVehicleInfoFromMessage(params.userMessage);
+      if (veh) ctx.vehicleInfo = veh;
+      const prob = extractProblemDescriptionFromMessage(params.userMessage);
+      if (prob) {
+        ctx.problemDescription = prob;
+      } else if (segmentProfile === 'auto' && veh && !ctx.problemDescription) {
+        // Check if there's descriptive text beyond the vehicle/name in the reply
+        const leftover = params.userMessage
+          .replace(extractedName || '', '')
+          .replace(veh, '')
+          .replace(/[,;•\-]+/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (leftover.length >= 8 && !/\b(pode\s+considerar|esse\s+mesmo|meu\s+nome|me\s+chamo)\b/i.test(leftover)) {
+          ctx.problemDescription = leftover.slice(0, 140);
+        }
+      }
+
+      // Check if something essential is STILL missing (ask at most once cleanly without looping)
+      const stillNeedsName =
+        !ctx.clientNameConfirmed && classifyClientName(getEffectiveClientName()) === 'missing_or_phone';
+      const stillNeedsVehicle = segmentProfile === 'auto' && !ctx.vehicleInfo;
+
+      if (stillNeedsName && !ctx.askedQuestions.includes('prereg_retry_name')) {
+        ctx.askedQuestions.push('prereg_retry_name');
+        return {
+          handled: true,
+          actionType: 'AWAITING_TIME_CHOICE',
+          replyText: stillNeedsVehicle
+            ? `Obrigado! Ainda faltou o seu *nome completo* e a *marca/modelo e ano do veículo* (não precisa da placa) para eu montar o resumo do agendamento.`
+            : `Obrigado! Qual é o seu *nome completo* para eu salvar no cadastro e confirmar o agendamento?`,
+        };
+      }
+
+      if (stillNeedsVehicle && !ctx.askedQuestions.includes('prereg_retry_vehicle')) {
+        ctx.askedQuestions.push('prereg_retry_vehicle');
+        return {
+          handled: true,
+          actionType: 'AWAITING_TIME_CHOICE',
+          replyText: `Anotei seu nome, *${getEffectiveClientName()}*! Qual é a *marca, modelo e ano do veículo* (sem precisar de placa) e qual o *problema ou serviço* desejado?`,
+        };
+      }
+
+      // Ready -> transition straight to Confirmation Summary!
+      ctx.awaiting = 'confirm_booking';
+      return {
+        handled: true,
+        actionType: 'AWAITING_BOOKING_CONFIRMATION',
+        replyText: buildBookingSummaryReply(ctx.pendingDate, ctx.pendingTime),
+      };
+    } else {
+      // Customer changed mind mid-pre-registration -> exit profile state and fall through to normal scheduling!
+      ctx.awaiting = 'select_date_or_slot';
+    }
+  }
+
   // If client previously gave time ("08:30") and now gave the date ("dia 03"), combine them!
   if (dateStr && !timeStr && ctx.pendingTime && ctx.awaiting === 'select_date_or_slot') {
     timeStr = ctx.pendingTime;
@@ -1119,9 +1674,47 @@ export async function handleAIScheduleTool(params: {
 
   // 0. HANDLE EXPLICIT BOOKING CONFIRMATION STEP (Resumo Prévio -> Confirmar no Neon!)
   if (ctx.awaiting === 'confirm_booking' && ctx.pendingDate && ctx.pendingTime) {
-    const wantsChange = /\b(nao|alterar|mudar|trocar|errado|cancelar|corrigir|opcao\s*2|opcao\s*dois)\b/.test(
-      norm
-    ) || /^2\.?$/.test(norm);
+    // Allow inline name correction right at confirmation ("Pode cadastrar como Sérgio Oliveira")
+    const inlineNewName = extractClientNameFromProfileReply(params.userMessage);
+    const wantsOnlyNameUpdate =
+      Boolean(inlineNewName) &&
+      /\b(nome|chamo|cadastrar|colocar|salvar|registrar|alterar\s+(?:o\s+)?nome|mudar\s+(?:o\s+)?nome)\b/.test(
+        norm
+      );
+    if (wantsOnlyNameUpdate && inlineNewName) {
+      ctx.confirmedClientName = inlineNewName;
+      ctx.clientNameConfirmed = true;
+      if (params.contactId) {
+        await prisma.contact
+          .update({ where: { id: params.contactId }, data: { name: inlineNewName } })
+          .catch(() => {});
+      }
+      return {
+        handled: true,
+        actionType: 'AWAITING_BOOKING_CONFIRMATION',
+        replyText: buildBookingSummaryReply(
+          ctx.pendingDate,
+          ctx.pendingTime,
+          `Cadastro atualizado para *${inlineNewName}*! `
+        ),
+      };
+    }
+
+    // Allow inline change of mind right at confirmation ("Na verdade quero na primeira semana de janeiro", "Mudei de ideia, quero dia 06 às 14h", "Quero Clareamento")
+    const hasInlineChangeTarget =
+      Boolean(dateRange) ||
+      Boolean(requestedPeriod) ||
+      Boolean(dateStr && dateStr !== ctx.pendingDate) ||
+      Boolean(timeStr && timeStr !== ctx.pendingTime) ||
+      Boolean(explicitService && explicitService.id !== ctx.pendingServiceId) ||
+      Boolean(explicitUnit && explicitUnit.id !== ctx.pendingUnitId);
+
+    const wantsChange =
+      hasInlineChangeTarget ||
+      /\b(nao|alterar|mudar|trocar|errado|cancelar|corrigir|mudei\s+de\s+ideia|opcao\s*2|opcao\s*dois)\b/.test(
+        norm
+      ) ||
+      /^2\.?$/.test(norm);
     const wantsConfirm =
       !wantsChange &&
       (isAffirmativeResponse(norm) ||
@@ -1163,10 +1756,15 @@ export async function handleAIScheduleTool(params: {
           }
         }
 
+        const effectiveClientName = getEffectiveClientName();
+        const notesParts = [`Agendado e confirmado pelo cliente via ${params.agentName}`];
+        if (ctx.vehicleInfo) notesParts.push(`Veículo: ${ctx.vehicleInfo}`);
+        if (ctx.problemDescription) notesParts.push(`Relato: ${ctx.problemDescription}`);
+
         const created = await createAppointment({
           tenantId: params.tenantId,
           contactId: params.contactId ?? null,
-          clientName: params.contactName || 'Cliente WhatsApp',
+          clientName: effectiveClientName,
           clientPhone: params.contactPhone || '',
           serviceId: matchedService?.id ?? null,
           serviceName: matchedService?.name ?? 'Atendimento',
@@ -1174,7 +1772,7 @@ export async function handleAIScheduleTool(params: {
           unitId: matchedUnit?.id ?? null,
           startAt,
           origin: 'AI',
-          notes: `Agendado e confirmado pelo cliente via Clara IA`,
+          notes: notesParts.join(' | '),
           actor,
         });
 
@@ -1189,9 +1787,11 @@ export async function handleAIScheduleTool(params: {
           appointmentId: created.id,
           replyText:
             `Agendamento confirmado na nossa agenda! ✅\n` +
+            `👤 Cliente: *${effectiveClientName}*\n` +
+            (segmentProfile === 'auto' && ctx.vehicleInfo ? `🚗 Veículo: *${ctx.vehicleInfo}*\n` : '') +
             `📌 Serviço: *${created.serviceName}* (${created.durationMinutes} min)\n` +
             `📅 Data: *${formatWeekdayAndDateBr(created.date)}* às *${created.startTime}*\n` +
-            (created.professionalName ? `👩‍⚕️ Profissional: ${created.professionalName}\n` : '') +
+            (created.professionalName ? `${profIcon} Profissional: ${created.professionalName}\n` : '') +
             (created.unitName ? `📍 Unidade: ${created.unitName}` : ''),
         };
       } catch (err: any) {
@@ -1215,14 +1815,25 @@ export async function handleAIScheduleTool(params: {
       }
     }
 
-    if (/^(2\.?|nao|alterar|mudar|corrigir)$/.test(norm.replace(/[!?.,]+/g, ''))) {
+    if (hasInlineChangeTarget) {
+      // Fall through cleanly to re-evaluate the new date/week/period/service/unit!
+      ctx.awaiting = 'select_date_or_slot';
+      if (dateRange || (dateStr && dateStr !== ctx.pendingDate)) {
+        ctx.pendingDate = null;
+        ctx.pendingTime = null;
+      }
+      if (explicitService && explicitService.id !== ctx.pendingServiceId) {
+        ctx.pendingDate = dateStr ?? null;
+        ctx.pendingTime = timeStr ?? null;
+      }
+    } else if (/^(2\.?|nao|alterar|mudar|corrigir|alterar algum dado)$/.test(norm.replace(/[!?.,]+/g, ''))) {
       ctx.awaiting = 'select_date_or_slot';
       ctx.pendingTime = null;
       ctx.presentedOptions = [];
       return {
         handled: true,
         actionType: 'AWAITING_TIME_CHOICE',
-        replyText: 'Sem problema! Qual data, horário, serviço ou unidade você gostaria de alterar?',
+        replyText: 'Sem problema! Qual data, horário, serviço, unidade ou nome você gostaria de alterar?',
       };
     }
   }
@@ -1552,27 +2163,41 @@ export async function handleAIScheduleTool(params: {
     ctx.pendingUnitId = matchedUnit?.id ?? null;
     ctx.pendingDate = dateStr;
     ctx.pendingTime = timeStr;
+
+    // Pre-registration gate (missing phone-only name, ambiguous WhatsApp nickname, or car details in auto)
+    const preRegPrompt = maybeRequestPreRegistration(dateStr, timeStr);
+    if (preRegPrompt) {
+      return preRegPrompt;
+    }
+
     ctx.awaiting = 'confirm_booking';
+    const prevListNote = slotResolution.resolvedFromPreviousList
+      ? 'Entendi — considerei a opção da lista anterior! '
+      : '';
 
     return {
       handled: true,
       actionType: 'AWAITING_BOOKING_CONFIRMATION',
-      replyText:
-        `${triageFallbackNotice}Perfeito! Antes de finalizar, confira os dados do seu agendamento:\n\n` +
-        `👤 Cliente: *${params.contactName || 'Você'}*\n` +
-        `📌 Serviço: *${matchedService?.name ?? 'Atendimento'}* (${matchedService?.durationMinutes ?? 45} min)\n` +
-        `📅 Data: *${formatWeekdayAndDateBr(dateStr)}*\n` +
-        `⏰ Horário: *${timeStr}*\n` +
-        (matchedProfessional ? `👩‍⚕️ Profissional: *${matchedProfessional.name}*\n` : '') +
-        (matchedUnit
-          ? `📍 Unidade: *${matchedUnit.name}*${matchedUnit.address ? ` — ${matchedUnit.address}` : ''}\n`
-          : '') +
-        `\nEstá tudo correto?\n1. Sim, confirmar agendamento\n2. Alterar algum dado`,
+      replyText: buildBookingSummaryReply(dateStr, timeStr, prevListNote),
     };
   }
 
-  // 5. Client said "Eu quero reservar" without specifying time yet
-  if (isReserveIntent(norm) && !timeStr && ctx.awaiting === 'select_date_or_slot') {
+  // 5. Client said "Eu quero reservar" without specifying time yet (only if we already presented slots and user isn't asking for new dates)
+  const hasShownSlotsNow = ctx.presentedOptions.some((o) => o.type === 'slot');
+  const asksForFreshAvailability =
+    Boolean(dateRange) ||
+    Boolean(requestedPeriod) ||
+    /\b(quais\s+(?:as\s+)?datas?|datas?\s+disponiv|horarios?\s+disponiv|ver\s+horarios|tem\s+vaga|tem\s+algum\s+dia|outro\s+dia|outra\s+data)\b/.test(
+      norm
+    );
+  if (
+    isReserveIntent(norm) &&
+    !timeStr &&
+    !dateStr &&
+    !asksForFreshAvailability &&
+    hasShownSlotsNow &&
+    ctx.awaiting === 'select_date_or_slot'
+  ) {
     const slotList = ctx.presentedOptions
       .filter((o) => o.type === 'slot')
       .slice(0, 6)
@@ -1584,7 +2209,7 @@ export async function handleAIScheduleTool(params: {
       actionType: 'AWAITING_TIME_CHOICE',
       replyText:
         `Perfeito! Qual opção ou horário você prefere reservar?\n` +
-        (slotList ? `${slotList}\n\nPode responder com o número ou o horário.` : 'Me informe o dia e horário desejados.'),
+        `${slotList}\n\nPode responder com o número ou o horário.`,
     };
   }
 
@@ -1604,13 +2229,23 @@ export async function handleAIScheduleTool(params: {
     ctx.pendingUnitId = matchedUnit?.id ?? null;
     ctx.pendingTime = null;
 
-    if (!avail.isOpen || avail.slots.length === 0) {
+    const filteredDaySlots = requestedPeriod
+      ? avail.slots.filter((s) => {
+          const hh = Number(s.label.split(':')[0]);
+          if (requestedPeriod === 'morning') return hh < 12;
+          if (requestedPeriod === 'afternoon') return hh >= 12 && hh < 18;
+          return hh >= 17;
+        })
+      : avail.slots;
+
+    if (!avail.isOpen || filteredDaySlots.length === 0) {
       const nextDates = await fetchNextThreeAvailableDates({
         tenantId: params.tenantId,
         startFromDateStr: dateStr,
         serviceId: matchedService?.id ?? null,
         professionalId: matchedProfessional?.id ?? null,
         unitId: matchedUnit?.id ?? null,
+        periodFilter: requestedPeriod ?? null,
       });
 
       const options: PresentedOption[] = [];
@@ -1632,7 +2267,7 @@ export async function handleAIScheduleTool(params: {
       });
 
       ctx.pendingDate = null;
-      ctx.presentedOptions = options;
+      replacePresentedSlotOptions(ctx, options, `próximas de ${formatDateBrFromISO(dateStr)}`);
       ctx.awaiting = blocks.length > 0 ? 'select_date_or_slot' : 'none';
 
       return {
@@ -1646,7 +2281,7 @@ export async function handleAIScheduleTool(params: {
       };
     }
 
-    const topSlots = avail.slots.slice(0, 6);
+    const topSlots = filteredDaySlots.slice(0, 6);
     const options: PresentedOption[] = topSlots.map((s, i) => ({
       index: i + 1,
       type: 'slot',
@@ -1656,7 +2291,7 @@ export async function handleAIScheduleTool(params: {
     }));
 
     ctx.pendingDate = dateStr;
-    ctx.presentedOptions = options;
+    replacePresentedSlotOptions(ctx, options, formatDateBrFromISO(dateStr));
     ctx.awaiting = 'select_date_or_slot';
 
     const slotLines = options.map((o) => `${o.index}. ${o.time}`).join('\n');
@@ -1668,6 +2303,82 @@ export async function handleAIScheduleTool(params: {
         (matchedProfessional ? ` com *${matchedProfessional.name}*` : '') +
         (matchedUnit ? ` (${matchedUnit.name})` : '') +
         ` em *${formatWeekdayAndDateBr(dateStr)}*, temos estes horários livres:\n\n${slotLines}\n\nQual número ou horário você prefere?`,
+    };
+  }
+
+  // 6b. DATE RANGE / WEEK / PERIOD REQUESTED ("primeira semana de janeiro", "semana que vem", "à tarde", "mais pra frente")
+  // Queries REAL Neon availability and ALWAYS replaces `ctx.presentedOptions` so picking "8" selects the exact new slot!
+  if (dateRange || requestedPeriod) {
+    const startFrom = dateRange?.startFromDateStr ?? ctx.pendingDate ?? undefined;
+    const periodLabel =
+      requestedPeriod === 'morning'
+        ? ' no período da *manhã*'
+        : requestedPeriod === 'afternoon'
+          ? ' no período da *tarde*'
+          : requestedPeriod === 'evening'
+            ? ' no *final do dia*'
+            : '';
+
+    const nextDates = await fetchNextThreeAvailableDates({
+      tenantId: params.tenantId,
+      startFromDateStr: startFrom,
+      serviceId: matchedService?.id ?? null,
+      professionalId: matchedProfessional?.id ?? null,
+      unitId: matchedUnit?.id ?? null,
+      periodFilter: requestedPeriod ?? null,
+    });
+
+    ctx.pendingServiceId = matchedService?.id ?? null;
+    ctx.pendingServiceName = matchedService?.name ?? null;
+    ctx.pendingProfessionalId = matchedProfessional?.id ?? null;
+    ctx.pendingUnitId = matchedUnit?.id ?? null;
+    ctx.pendingDate = null;
+    ctx.pendingTime = null;
+
+    if (nextDates.length === 0) {
+      ctx.awaiting = 'select_date_or_slot';
+      return {
+        handled: true,
+        actionType: 'AVAILABILITY_CHECKED',
+        replyText:
+          `Consultei nossa agenda oficial para *${dateRange?.label ?? 'esse período'}*${periodLabel} e não encontrei horários livres com os filtros atuais. ` +
+          `Gostaria de verificar outro período ou data específica?`,
+      };
+    }
+
+    const options: PresentedOption[] = [];
+    let optIdx = 1;
+    const blocks = nextDates.map((d) => {
+      const lines = d.slots
+        .map((s) => {
+          options.push({
+            index: optIdx,
+            type: 'slot',
+            label: `${formatDateBrFromISO(d.dateStr)} às ${s.label}`,
+            date: d.dateStr,
+            time: s.label,
+          });
+          return `  ${optIdx++}. ${s.label}`;
+        })
+        .join('\n');
+      return `📅 *${formatWeekdayAndDateBr(d.dateStr)}*:\n${lines}`;
+    });
+
+    replacePresentedSlotOptions(ctx, options, dateRange?.label ?? requestedPeriod ?? 'novo período');
+    ctx.awaiting = 'select_date_or_slot';
+
+    const rangeIntro = dateRange
+      ? `Para *${dateRange.label}*${periodLabel}, encontrei estas opções livres`
+      : `Para horários${periodLabel}, encontrei estas opções livres`;
+
+    return {
+      handled: true,
+      actionType: 'AVAILABILITY_CHECKED',
+      replyText:
+        `${triageFallbackNotice}${rangeIntro} para *${matchedService?.name ?? 'Atendimento'}*` +
+        (matchedProfessional ? ` com *${matchedProfessional.name}*` : '') +
+        (matchedUnit ? ` (${matchedUnit.name})` : '') +
+        `:\n\n${blocks.join('\n\n')}\n\nQual número funciona melhor para você?`,
     };
   }
 
@@ -1714,7 +2425,7 @@ export async function handleAIScheduleTool(params: {
     return `📅 *${formatWeekdayAndDateBr(d.dateStr)}*:\n${lines}`;
   });
 
-  ctx.presentedOptions = options;
+  replacePresentedSlotOptions(ctx, options, 'próximas datas');
   ctx.awaiting = 'select_date_or_slot';
 
   return {
@@ -1724,6 +2435,6 @@ export async function handleAIScheduleTool(params: {
       `${triageFallbackNotice}Encontrei estas opções livres para *${matchedService?.name ?? 'Atendimento'}*` +
       (matchedProfessional ? ` com *${matchedProfessional.name}*` : '') +
       (matchedUnit ? ` (${matchedUnit.name})` : '') +
-      `:\n\n${blocks.join('\n\n')}\n\nQual número funciona melhor para você? (Ou pode me dizer outra data específica, como "dia 10"!)`,
+      `:\n\n${blocks.join('\n\n')}\n\nQual número funciona melhor para você? (Ou pode me dizer outra data específica, como "primeira semana de janeiro" ou "dia 10"!)`,
   };
 }

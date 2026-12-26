@@ -833,7 +833,9 @@ export async function generateAgentReply(params: {
     );
   const asksHours =
     HOURS_KEYWORDS.some((kw) => norm.includes(kw)) ||
-    /\b(domingos?|sabados?|almoco|intervalo|abert[oa]|atendem\s+agora)\b/.test(norm);
+    /\b(horarios?\s+de\s+(?:atendimento|funcionamento)|domingos?|sabados?|almoco|intervalo|abert[oa]|atendem\s+agora)\b/.test(
+      norm
+    );
   const asksServicesCatalog = isServicesCatalogQuestion(cleanedUserMessage);
 
   // Refined insurance detection — avoids false positives like "plano de tratamento", "nota fiscal para reembolso", or "clareamento no particular quanto fica"
@@ -872,8 +874,13 @@ export async function generateAgentReply(params: {
 
   const asksHoursOrLocation = isBusinessHoursOrLocationQuestion(cleanedUserMessage);
 
-  // Update detected topic in memory (NEVER overwrite pendingService on hours/location/catalog questions!)
-  if (matchedService && !asksHoursOrLocation && !asksServicesCatalog) {
+  // Update detected topic in memory (NEVER overwrite pendingService on hours/location/catalog/pre-registration replies!)
+  if (
+    matchedService &&
+    !asksHoursOrLocation &&
+    !asksServicesCatalog &&
+    ctx.awaiting !== 'collect_client_profile'
+  ) {
     ctx.topic = matchedService.name;
     ctx.pendingServiceId = matchedService.id;
     ctx.pendingServiceName = matchedService.name;
@@ -1107,6 +1114,7 @@ export async function generateAgentReply(params: {
         contactId: params.contactId,
         contactName: params.contactName,
         contactPhone: params.contactPhone,
+        segmentProfile,
       });
       if (resumeResult.handled && resumeResult.replyText) {
         ctx.stage = 'scheduling';
@@ -1171,15 +1179,24 @@ export async function generateAgentReply(params: {
       ctx.topic = chosenSvc.name;
 
       const triageIntro = isTriagePick
-        ? `Como você não direcionou para um serviço específico, vou te direcionar para o nosso serviço geral (*${chosenSvc.name}* — consulta de triagem inicial).\n\n`
+        ? segmentProfile === 'auto'
+          ? `Como você não especificou um serviço exato, vou te direcionar para *${chosenSvc.name}* (avaliação técnica inicial).\n\n`
+          : `Como você não direcionou para um serviço específico, vou te direcionar para o nosso serviço geral (*${chosenSvc.name}* — consulta de triagem inicial).\n\n`
         : '';
 
-      // If client already gave a date/time (or came directly from scheduling), immediately resume scheduling!
-      if (ctx.pendingDate || ctx.pendingTime || ctx.stage === 'scheduling') {
+      const asksDatesOrScheduleNow =
+        isScheduleMsg ||
+        /\b(quais\s+(?:as\s+)?datas?|datas?\s+disponiv|horarios?\s+disponiv|ver\s+horarios|agendar|marcar|primeira\s+semana|semana\s+que\s+vem|proxima\s+semana|amanha|hoje)\b/.test(
+          norm
+        );
+
+      // If client already gave a date/time, asked for available dates in the same message, or came directly from scheduling, immediately resume scheduling!
+      if (ctx.pendingDate || ctx.pendingTime || ctx.stage === 'scheduling' || asksDatesOrScheduleNow) {
         ctx.awaiting = 'select_date_or_slot';
         ctx.presentedOptions = [];
-        const resumeMsg =
-          ctx.pendingDate && ctx.pendingTime
+        const resumeMsg = asksDatesOrScheduleNow
+          ? `${params.userMessage} (${chosenSvc.name})`
+          : ctx.pendingDate && ctx.pendingTime
             ? `agendar ${chosenSvc.name} dia ${ctx.pendingDate} às ${ctx.pendingTime}`
             : ctx.pendingDate
               ? `ver horários para ${chosenSvc.name} dia ${ctx.pendingDate}`
@@ -1193,6 +1210,7 @@ export async function generateAgentReply(params: {
           contactId: params.contactId,
           contactName: params.contactName,
           contactPhone: params.contactPhone,
+          segmentProfile,
         });
         if (schedRes.handled && schedRes.replyText) {
           ctx.stage = 'scheduling';
@@ -1334,8 +1352,20 @@ export async function generateAgentReply(params: {
 
   if (asksServicesCatalog || isBareFieldChange) {
     ctx.stage = 'discovery';
+    let catalogText = buildServicesCatalogReply();
+    // If customer asked BOTH services AND business hours/location ("serviços e horário de atendimento"), answer BOTH in 1 message!
+    if (asksServicesCatalog && (asksHours || asksLocation)) {
+      const hoursSummary = formatBusinessHoursSummary(
+        (scheduleConfig?.businessHours as BusinessHoursMap | null) ?? null
+      );
+      const unitCompact =
+        units.length > 0
+          ? `\n📍 *Unidades:* ${units.map((u) => `${u.name}${u.address ? ` (${u.address})` : ''}`).join(' | ')}`
+          : '';
+      catalogText = `🕒 *Horário de atendimento:* ${hoursSummary}${unitCompact}\n\n${catalogText}`;
+    }
     return finalize({
-      text: buildServicesCatalogReply(),
+      text: catalogText,
       triggeredHandoff: false,
       includedPixOffer: false,
       provider: 'humanized-conversational-engine',
@@ -1401,6 +1431,7 @@ export async function generateAgentReply(params: {
       contactId: params.contactId,
       contactName: params.contactName,
       contactPhone: params.contactPhone,
+      segmentProfile,
     });
 
     if (schedResult.handled && schedResult.replyText) {
@@ -1611,7 +1642,7 @@ export async function generateAgentReply(params: {
       ? 'VOCÊ JÁ SE APRESENTOU NESTA CONVERSA. NÃO repita saudações nem se apresente de novo.'
       : 'Se for a primeira interação, apresente-se brevemente em 1 frase curta.',
     'REGRA ABSOLUTA DE AGENDA, PREÇOS, CONVÊNIOS E SEGURANÇA:\n' +
-      '- Você NÃO grava agendamentos diretamente; nunca diga "Agendamento confirmado" nem afirme que já reservou um horário.\n' +
+      '- Você NÃO grava agendamentos diretamente e NUNCA invente nem gere listas numeradas de datas/horários livres (como "1. 08:00, 2. 08:30") por conta própria — somente o sistema oficial de agenda consulta disponibilidade real. Nunca diga "Agendamento confirmado" nem afirme que já reservou um horário.\n' +
       '- NUNCA mencione profissionais, unidades, serviços, convênios, faixas de preço ou infraestrutura (elevador, radiografia no local, sedação, odontopediatria, boleto/carnê, parcela mínima) que NÃO estejam cadastrados abaixo. Ao sugerir unidade para um procedimento específico, ofereça SOMENTE as unidades onde haja profissional habilitado para realizá-lo. Quando o cliente perguntar quem faz um serviço/procedimento ou sobre a equipe, sempre informe o nome do profissional, sua especialidade e a(s) unidade(s) onde ele atende. Quando não houver informação cadastrada, informe com transparência e ofereça confirmar com a equipe.\n' +
       '- Em convênios: verifique EXATAMENTE unidades aceitas, profissionais credenciados e se o procedimento está em "cobertos", "NÃO cobertos" ou "exclusivamente particulares". Se o convênio citado pelo cliente não estiver na lista abaixo (ex.: OdontoPrev, Porto Seguro, MetLife), diga claramente que não atendemos diretamente por ele, liste os convênios aceitos e informe que emitimos nota fiscal para reembolso no particular.\n' +
       '- Serviços SOB CONSULTA / orçamento presencial: NUNCA diga R$ 0, NUNCA diga gratuito e NUNCA invente média/faixa de preço.\n' +

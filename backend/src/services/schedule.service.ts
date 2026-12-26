@@ -767,6 +767,7 @@ export async function findNextAvailableDates(params: {
   maxSlotsPerDay?: number;
   maxHorizonDays?: number;
   ignoreMinAdvance?: boolean;
+  periodFilter?: 'morning' | 'afternoon' | 'evening' | null;
 }): Promise<{ dateStr: string; slots: AvailabilitySlot[] }[]> {
   const maxDates = params.maxDates ?? 3;
   const maxSlotsPerDay = params.maxSlotsPerDay ?? 4;
@@ -896,6 +897,10 @@ export async function findNextAvailableDates(params: {
       if (breakStartMin !== null && breakEndMin !== null) {
         if (m < breakEndMin && slotEndMin > breakStartMin) continue;
       }
+
+      if (params.periodFilter === 'morning' && m >= 12 * 60) continue;
+      if (params.periodFilter === 'afternoon' && (m < 12 * 60 || m >= 18 * 60)) continue;
+      if (params.periodFilter === 'evening' && m < 17 * 60) continue;
 
       const hh = String(Math.floor(m / 60)).padStart(2, '0');
       const mm = String(m % 60).padStart(2, '0');
