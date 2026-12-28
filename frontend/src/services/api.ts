@@ -33,16 +33,62 @@ export function clearAuthTokens() {
   localStorage.removeItem(ACTIVE_TENANT_KEY);
 }
 
+async function fetchWithTimeout(
+  url: string,
+  options: RequestInit = {},
+  timeoutMs = 20000
+): Promise<Response> {
+  const controller = new AbortController();
+  const externalSignal = options.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      const timeoutErr = new Error(
+        'O servidor demorou para responder (pode estar acordando no Render ou o banco de dados está temporariamente indisponível). Tente novamente em alguns segundos.'
+      ) as Error & { code?: string };
+      timeoutErr.code = 'REQUEST_TIMEOUT';
+      throw timeoutErr;
+    }
+    if (err instanceof TypeError) {
+      const netErr = new Error(
+        'Não foi possível conectar ao servidor da API. Verifique sua conexão ou tente novamente em instantes.'
+      ) as Error & { code?: string };
+      netErr.code = 'NETWORK_ERROR';
+      throw netErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
 async function tryRefreshAccessToken(): Promise<string | null> {
   const refreshToken = getStoredRefreshToken();
   if (!refreshToken) return null;
 
   try {
-    const res = await fetch(`${API_BASE_URL}/auth/refresh`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken }),
-    });
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/auth/refresh`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken }),
+      },
+      12000
+    );
     if (!res.ok) return null;
     const data = await res.json();
     if (data.accessToken) {
@@ -75,10 +121,21 @@ export async function apiRequest<T = any>(
     headers['x-tenant-id'] = tenantId;
   }
 
-  const res = await fetch(`${API_BASE_URL}${endpoint}`, {
-    ...options,
-    headers,
-  });
+  // Longer timeout for AI simulations, WhatsApp QR handshakes, imports, and batch campaign executions
+  const isLongRunningEndpoint =
+    endpoint.includes('/ai-agents/simulate') ||
+    endpoint.includes('/whatsapp/connect') ||
+    endpoint.includes('/contacts/import') ||
+    endpoint.includes('/execute');
+
+  const res = await fetchWithTimeout(
+    `${API_BASE_URL}${endpoint}`,
+    {
+      ...options,
+      headers,
+    },
+    isLongRunningEndpoint ? 45000 : 20000
+  );
 
   if (res.status === 401 && retry && !endpoint.startsWith('/auth/login')) {
     const renewed = await tryRefreshAccessToken();

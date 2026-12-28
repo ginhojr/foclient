@@ -173,7 +173,7 @@ Todos os modelos de negócio possuem `tenantId` indexado com `onDelete: Cascade`
 Documentação interativa completa em `http://localhost:3333/docs` (Swagger/OpenAPI).
 
 ### Principais Grupos de Endpoints (`/api/...`)
-- **System:** `GET /api/health`
+- **System:** `GET /api/live` (zero-DB liveness para Render), `GET /api/health` (leve; `?db=1` checa Neon em 4s)
 - **Auth & Tenants (`auth.routes.ts`):** `POST /api/auth/login`, `/register` (30 dias grátis + código 6 dígitos), `/verify-email`, `/resend-verification`, `/accept-invite`, `/refresh`, `GET /api/auth/me`, `GET /api/tenants`, `POST /api/tenants/switch`
 - **Configurações da Empresa & CEP (`onboarding.routes.ts`):** `GET /api/utils/cep/:cep`, `GET /api/onboarding/catalog`, `GET /api/onboarding/state`, `PUT /api/onboarding/draft`, `POST /api/onboarding/complete`
 - **Equipe, Permissões & Fila (`team.routes.ts`):** `GET|POST /api/team/members`, `PUT /api/team/members/:id`, `POST /api/team/members/:id/invite`, `PATCH /api/team/me/availability`, `POST /api/team/members/:id/reassign`
@@ -203,7 +203,7 @@ Documentação interativa completa em `http://localhost:3333/docs` (Swagger/Open
 2. **Humanização, Multi-Nicho & Anti-Alucinação (`backend/src/skills/*.md` v2.1.0 + `ai.service.ts` + `schedule-ai-tools.service.ts`):** apresentação única, formatação WhatsApp (`*negrito*`), zero vazamento de `systemPrompt`, filtro por `tenantId`, checagem profissional×unidade/serviço, auto-captura de lacunas em `AIUnansweredQuestion`, agenda determinística em lote (`findNextAvailableDates` em 2 roundtrips + suporte a `periodFilter` e faixas naturais como *"1ª semana de janeiro"* / *"mais pra frente"*), resolução inteligente de 2 mensagens seguidas com autocorreção + memória de lista anterior (`previousPresentedOptions`: *"lista de cima"* vs. *"de baixo"*), e pré-cadastro obrigatório antes de confirmar (captura/confirmação de nome ou apelido no WhatsApp + marca/modelo/ano sem placa + relato do problema em oficinas mecânicas).
 3. **Memória (`conversation-context.service.ts`):** persiste `introduced`, `stage`, `awaiting` (incl. `collect_client_profile`), `pendingService*`, `pendingDate/Time`, `presentedOptions`, `previousPresentedOptions`, `confirmedClientName`, `vehicleInfo`, `problemDescription` e `lastReplies` em `conversations.ai_context`.
 4. **Multi-LLM Resiliente (`llm-provider.service.ts`):** **Gemini**, **OpenRouter** e **CoArena** com cascata automática, circuit breaker (5min 503 / 90s 429), hard timeouts (`10s`/`14s`/`12s`) e `LLMUsageLog`; sem chave externa, usa motor 0-token multi-nicho.
-5. **Cron de Lembretes (`schedule-notifications.service.ts`):** a cada 60s respeitando LGPD e `dedupeKey`.
+5. **Schedulers Adaptativos (`schedule-notifications.service.ts`, `automation-engine.service.ts`):** polling adaptativo (15 min ocioso em produção + `nudge*` imediato quando há lembrete/campanha próxima + backoff 15 min em queda de DB) para permitir *auto-suspend* do Neon e economizar Compute Hours; handler global Fastify retorna HTTP `503` em falha de DB e `frontend/src/services/api.ts` usa `fetchWithTimeout` (20s/45s).
 
 ---
 
@@ -216,6 +216,5 @@ Documentação interativa completa em `http://localhost:3333/docs` (Swagger/Open
 
 ## 10. Estado Atual e Changelog Recente
 
-- **Fase 2 & Produção (2026-12-04 a 12-24):** `Waitlist`, Óticas, Multi-LLM, skills, áudio, batching 3,5s, `@lid`, Campanhas zero-token, Onboarding multi-nicho/unidade, Baileys `7.3.0` + AES-256 no Neon, deploy `foclient.com`/`api.foclient.com`, trial 30d, CEP+feriados, Round Robin, `ServiceProtocol` e dark mode.
-- **QA-V3 & Resiliência WA (2026-12-25/26):** 17 defeitos corrigidos (`QA_REPORT.md`) + **DEF-17** (`SIGTERM` graceful shutdown, delay `12s` + backoff `440`, auto-recuperação QR `{ fresh: true }`).
-- **Calibração IA Multi-Nicho & Inteligência Conversacional (2026-12-26):** 255 cenários (150 Sorriso Prime + 105 multi-nicho) + **20/20 cenários de inteligência conversacional** em **100%**. Inclui parser de semanas/meses/períodos (`"1ª semana de janeiro"`, `"tarde"`, `"mais pra frente"`), histórico `previousPresentedOptions` (*"lista de cima"* vs *"de baixo"*), autocorreção em mensagens consecutivas (`\n`), enriquecimento de `Contact.name` via `pushName` no `BaileysProvider`, pré-cadastro inteligente de nome/apelido + dados do veículo (marca/modelo/ano sem placa) e relato do problema em mecânicas, e resposta combinada de serviços + horários.
+- **Fase 2 & Produção (2026-12-04 a 12-26):** `Waitlist`, Óticas, Multi-LLM, skills `v2.1.0`, áudio, batching 3,5s, `@lid`, Campanhas, Onboarding multi-nicho, Baileys `7.3.0` + AES-256 no Neon, deploy `foclient.com`/`api.foclient.com`, trial 30d, CEP+feriados, Round Robin, `ServiceProtocol`, QA-V3 (17 fixes + DEF-17) e calibração IA (255 + 20/20 cenários conversacionais).
+- **Resiliência Neon/Render & Timeout Front (2026-12-28):** `GET /api/live` (zero-DB) no `render.yaml`, `GET /api/health` leve (`?db=1` com timeout 4s), schedulers adaptativos (15 min ocioso em prod para auto-suspend do Neon), handler HTTP `503` em falha de DB e `fetchWithTimeout` (20s/45s) em `frontend/src/services/api.ts`.

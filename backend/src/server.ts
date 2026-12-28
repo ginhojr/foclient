@@ -65,24 +65,97 @@ async function bootstrap() {
     },
   });
 
-  // Healthcheck endpoint verifying Neon PostgreSQL connectivity
+  // Global error handler: convert Neon/Prisma connection & quota failures into fast HTTP 503
+  app.setErrorHandler((error, _request, reply) => {
+    const errMsg = String((error as any)?.message ?? '');
+    const isDbUnavailable =
+      (error as any)?.name === 'PrismaClientInitializationError' ||
+      /Can't reach database server|exceeded the quota|402 Payment Required|P1001|P1002/i.test(errMsg);
+
+    if (isDbUnavailable) {
+      app.log.warn({ err: errMsg.slice(0, 240) }, 'Database unavailable / Neon suspended');
+      return reply.status(503).send({
+        error:
+          'Banco de dados temporariamente indisponível. Verifique o status/cota do Neon PostgreSQL ou tente novamente em instantes.',
+        code: 'DB_UNAVAILABLE',
+      });
+    }
+
+    const statusCode =
+      typeof (error as any)?.statusCode === 'number' && (error as any).statusCode >= 400
+        ? (error as any).statusCode
+        : 500;
+    if (statusCode >= 500) {
+      app.log.error(error);
+    }
+    return reply.status(statusCode).send({
+      error: (error as any)?.message || 'Erro interno no servidor',
+    });
+  });
+
+  // Zero-DB Liveness probe for Render health checks (NEVER wakes Neon or crash-loops on DB outage!)
+  app.get(
+    '/api/live',
+    {
+      schema: {
+        tags: ['System'],
+        summary: 'Liveness probe leve sem consulta ao banco (ideal para healthCheckPath no Render)',
+      },
+    },
+    async () => ({
+      status: 'ok',
+      service: 'foclient-api',
+      uptimeSec: Math.round(process.uptime()),
+      timestamp: new Date().toISOString(),
+    })
+  );
+
+  // Healthcheck endpoint: lightweight by default so periodic Render probes NEVER keep Neon awake 24/7
+  // or trigger 500 -> SIGTERM restart loops. Pass ?db=1 to force a live Neon check (4s timeout).
   app.get(
     '/api/health',
     {
       schema: {
         tags: ['System'],
-        summary: 'Verifica saúde da API e conexão com o PostgreSQL no Neon',
+        summary: 'Verifica saúde da API (use ?db=1 para testar conexão ao vivo com o Neon PostgreSQL)',
       },
     },
-    async () => {
-      const tenantCount = await prisma.tenant.count();
-      return {
-        status: 'ok',
-        database: 'neon-postgresql-connected',
-        tenantsCount: tenantCount,
-        whatsappEngine: 'Baileys 7.3 Multi-Device WebSocket + Meta Cloud API Adapter',
-        timestamp: new Date().toISOString(),
-      };
+    async (request, reply) => {
+      const query = (request.query as { db?: string } | undefined) ?? {};
+      const checkDbNow = query.db === '1' || query.db === 'true';
+
+      if (!checkDbNow) {
+        return {
+          status: 'ok',
+          database: 'lazy-check (pass ?db=1 for live Neon probe)',
+          whatsappEngine: 'Baileys 7.3 Multi-Device WebSocket + Meta Cloud API Adapter',
+          uptimeSec: Math.round(process.uptime()),
+          timestamp: new Date().toISOString(),
+        };
+      }
+
+      try {
+        const tenantCount = await Promise.race<number>([
+          prisma.tenant.count(),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('DB_HEALTH_TIMEOUT')), 4000)
+          ),
+        ]);
+        return {
+          status: 'ok',
+          database: 'neon-postgresql-connected',
+          tenantsCount: tenantCount,
+          whatsappEngine: 'Baileys 7.3 Multi-Device WebSocket + Meta Cloud API Adapter',
+          timestamp: new Date().toISOString(),
+        };
+      } catch (err: any) {
+        return reply.status(503).send({
+          status: 'degraded',
+          database: 'neon-postgresql-unreachable',
+          error: err?.message?.slice(0, 180) || 'Database unreachable',
+          timestamp: new Date().toISOString(),
+        });
+      }
     }
   );
 

@@ -1307,12 +1307,88 @@ export async function processDueAutomationRuns() {
   }
 }
 
+const DEFAULT_AUTOMATION_IDLE_POLL_MS =
+  process.env.AUTOMATION_IDLE_POLL_MS !== undefined
+    ? Math.max(60_000, Number(process.env.AUTOMATION_IDLE_POLL_MS) || 15 * 60_000)
+    : process.env.NODE_ENV === 'production'
+      ? 15 * 60_000 // 15 min idle in prod so Neon PostgreSQL can auto-suspend cleanly!
+      : 60_000;
+const AUTOMATION_ERROR_BACKOFF_MS = 15 * 60_000;
+
 let automationSchedulerHandle: NodeJS.Timeout | null = null;
+let automationNextWakeAt = 0;
+
+function isAutomationDbUnavailableError(err: unknown): boolean {
+  const msg = String((err as any)?.message ?? err ?? '');
+  return (
+    (err as any)?.name === 'PrismaClientInitializationError' ||
+    /Can't reach database server|exceeded the quota|402 Payment Required|ECONNREFUSED|ETIMEDOUT/i.test(
+      msg
+    )
+  );
+}
+
+function scheduleNextAutomationTick(delayMs: number) {
+  const safeDelay = Math.max(30_000, Math.min(delayMs, DEFAULT_AUTOMATION_IDLE_POLL_MS));
+  const targetAt = Date.now() + safeDelay;
+  if (automationSchedulerHandle) clearTimeout(automationSchedulerHandle);
+  automationNextWakeAt = targetAt;
+  automationSchedulerHandle = setTimeout(() => {
+    automationSchedulerHandle = null;
+    void runAutomationSchedulerTick();
+  }, safeDelay);
+  automationSchedulerHandle.unref?.();
+}
+
+export function nudgeAutomationScheduler(nextRunAt?: Date | null) {
+  if (!automationSchedulerHandle) return;
+  const targetMs = nextRunAt ? Math.max(30_000, nextRunAt.getTime() - Date.now() + 5_000) : 30_000;
+  if (Date.now() + targetMs < automationNextWakeAt - 10_000) {
+    scheduleNextAutomationTick(targetMs);
+  }
+}
+
+async function runAutomationSchedulerTick() {
+  try {
+    await processDueAutomationRuns();
+    const [nextRun, nextCampaign] = await Promise.all([
+      prisma.automationRun.findFirst({
+        where: { status: 'WAITING', nextRunAt: { not: null } },
+        orderBy: { nextRunAt: 'asc' },
+        select: { nextRunAt: true },
+      }),
+      prisma.campaign.findFirst({
+        where: { status: 'SCHEDULED', scheduledAt: { not: null } },
+        orderBy: { scheduledAt: 'asc' },
+        select: { scheduledAt: true },
+      }),
+    ]);
+
+    const candidates = [nextRun?.nextRunAt?.getTime(), nextCampaign?.scheduledAt?.getTime()].filter(
+      (t): t is number => typeof t === 'number'
+    );
+    if (candidates.length > 0) {
+      const soonestDiff = Math.min(...candidates) - Date.now() + 5_000;
+      if (soonestDiff <= DEFAULT_AUTOMATION_IDLE_POLL_MS) {
+        scheduleNextAutomationTick(Math.max(60_000, soonestDiff));
+        return;
+      }
+    }
+    scheduleNextAutomationTick(DEFAULT_AUTOMATION_IDLE_POLL_MS);
+  } catch (err) {
+    if (isAutomationDbUnavailableError(err)) {
+      console.warn(
+        `[AutomationScheduler] Banco indisponível/suspenso — aguardando ${Math.round(AUTOMATION_ERROR_BACKOFF_MS / 60_000)} min.`
+      );
+      scheduleNextAutomationTick(AUTOMATION_ERROR_BACKOFF_MS);
+    } else {
+      console.warn('[AutomationScheduler] Tick warning:', err);
+      scheduleNextAutomationTick(DEFAULT_AUTOMATION_IDLE_POLL_MS);
+    }
+  }
+}
+
 export function startAutomationScheduler() {
   if (automationSchedulerHandle) return;
-  automationSchedulerHandle = setInterval(() => {
-    processDueAutomationRuns().catch((err) =>
-      console.warn('[AutomationScheduler] Tick warning:', err)
-    );
-  }, 60_000);
+  scheduleNextAutomationTick(process.env.NODE_ENV === 'production' ? 3 * 60_000 : 60_000);
 }
