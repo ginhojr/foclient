@@ -100,6 +100,12 @@ const DEMO_ACCOUNTS = [
     email: 'admin@imobiliariahorizonte.com.br',
     roleBadge: 'TENANT_ADMIN',
   },
+  {
+    label: 'Admin — Oficina Mecânica São Cristóvão',
+    name: 'Jorge Nogueira',
+    email: 'admin@saocristovaoauto.com.br',
+    roleBadge: 'TENANT_ADMIN',
+  },
 ];
 
 function detectCardBrand(digits: string): string {
