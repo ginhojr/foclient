@@ -33,6 +33,11 @@ export async function transcribeWhatsAppAudio(params: {
     }
 
     if (!apiKey || params.audioBuffer.length === 0) {
+      if (!apiKey) {
+        console.warn(
+          `[AudioTranscription] Nenhuma chave Gemini configurada (tenant=${params.tenantId}, env.GEMINI_API_KEY vazio). Configure em Agentes de IA ou GEMINI_API_KEY no servidor.`
+        );
+      }
       return null;
     }
 
@@ -40,38 +45,49 @@ export async function transcribeWhatsAppAudio(params: {
     const base64Audio = params.audioBuffer.toString('base64');
 
     const candidateModels = [
-      'gemini-3.1-flash-lite',
+      'gemini-2.5-flash',
       'gemini-flash-latest',
-      'gemini-3-flash-preview',
+      'gemini-3.1-flash-lite',
     ];
     for (const modelName of candidateModels) {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  text: 'Transcreva exatamente o que foi falado neste áudio em português do Brasil. Retorne APENAS o texto transcrito, sem comentários, sem aspas e sem prefixos.',
-                },
-                {
-                  inlineData: {
-                    mimeType: cleanMime,
-                    data: base64Audio,
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 15000);
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: 'Transcreva exatamente o que foi falado neste áudio em português do Brasil. Retorne APENAS o texto transcrito, sem comentários, sem aspas e sem prefixos.',
                   },
-                },
-              ],
+                  {
+                    inlineData: {
+                      mimeType: cleanMime,
+                      data: base64Audio,
+                    },
+                  },
+                ],
+              },
+            ],
+            generationConfig: {
+              temperature: 0.1,
+              maxOutputTokens: 400,
             },
-          ],
-          generationConfig: {
-            temperature: 0.1,
-            maxOutputTokens: 400,
-          },
-        }),
-      });
+          }),
+        });
+      } catch (fetchErr) {
+        console.warn(`[AudioTranscription] ${modelName} network/timeout error:`, fetchErr);
+        continue;
+      } finally {
+        clearTimeout(timeout);
+      }
 
       if (!response.ok) {
         console.warn(`[AudioTranscription] ${modelName} returned HTTP ${response.status}`);

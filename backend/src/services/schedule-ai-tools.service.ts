@@ -721,6 +721,9 @@ export function isScheduleIntentMessage(
   const keywordRegex =
     /\b(agendar|agendamento|marcar|reservar|reserva|horarios?|disponibilidade|dia\s+livre|vaga|vagas|encaixe|reagendar|remarcar|mudar\s+(?:de\s+)?horario|trocar\s+(?:de\s+)?horario|alterar\s+(?:de\s+)?horario|cancelar\s+(?:agendamento|consulta|horario|meu|compromisso)|meus?\s+agendamentos?|minhas?\s+consultas?|meus?\s+horarios?|consulta\s+marcada)\b/;
 
+  const naturalVisitAskRegex =
+    /\b(quando\s+(?:eu\s+)?(?:posso|consigo|da\s+pra|da\s+para)\s+(?:levar|ir|passar|deixar|trazer|fazer|agendar|marcar|consultar)|que\s+dia\s+(?:eu\s+)?(?:posso|consigo|voces\s+tem|tem|da\s+pra|da\s+para)|qual\s+dia\s+(?:eu\s+)?(?:posso|consigo|voces\s+tem|tem)|quais\s+(?:os\s+)?dias?\s+(?:voces\s+tem|disponiv|livres)|posso\s+(?:levar|trazer|deixar|passar)\s+(?:o\s+carro|meu\s+carro|o\s+veiculo|meu\s+veiculo|ai|hoje|amanha)|levar\s+(?:o\s+|meu\s+)?(?:carro|veiculo)\s+ai|quando\s+voces\s+(?:podem|conseguem)\s+(?:ver|olhar|avaliar|atender))\b/;
+
   const hasDateAndAvailabilityAsk =
     (extractDateFromMessage(norm) !== null || extractDateRangeStartFromMessage(norm, ctx) !== null) &&
     /\b(dispon\w*|livre|livres|vaga|vagas|horario|horarios|atendem|passar|consigo|tem\s+algum|pode\s+ser)\b/.test(
@@ -729,6 +732,7 @@ export function isScheduleIntentMessage(
 
   return (
     keywordRegex.test(norm) ||
+    naturalVisitAskRegex.test(norm) ||
     isListMyAppointmentsIntent(norm) ||
     isCancelAppointmentIntent(norm) ||
     isConfirmExistingAttendanceIntent(norm) ||
@@ -983,10 +987,19 @@ export async function handleAIScheduleTool(params: {
   const pendingService = ctx.pendingServiceId
     ? services.find((s) => s.id === ctx.pendingServiceId)
     : undefined;
+  const hasAutoSymptom =
+    segmentProfile === 'auto' &&
+    /\b(barulho|barulhos|ruido|estalo|chiado|rangido|trepid\w*|vibr\w*|falhando|engasg\w*|vazando|vazamento|luz\s+(?:da\s+|de\s+)?(?:injecao|oleo|bateria|painel|abs)|nao\s+(?:liga|pega|funciona)|esquentando|fervendo|superaquec\w*|puxando|fuma[cç]a|cheiro\s+de\s+queimado|problema\s+no\s+carro)\b/.test(
+      norm
+    );
+
   const generalFallback =
     services.find((s) => {
       const n = normalizeText(s.name);
       if (segmentProfile === 'auto') {
+        if (hasAutoSymptom) {
+          return n.includes('diagnostico') || n.includes('avaliacao');
+        }
         return n.includes('revisao') || n.includes('diagnostico') || n.includes('geral');
       }
       if (segmentProfile === 'optics') {
@@ -999,7 +1012,10 @@ export async function handleAIScheduleTool(params: {
         return n.includes('visita') || n.includes('atendimento');
       }
       return n.includes('geral') || n.includes('triagem') || n.includes('diagnostico');
-    }) ?? services[0];
+    }) ??
+    (segmentProfile === 'auto'
+      ? services.find((s) => normalizeText(s.name).includes('revisao')) ?? services[0]
+      : services[0]);
 
   // Check if customer explicitly mentioned a professional name (existing OR non-existent!)
   const findProfByName = (list: typeof professionals) =>
@@ -1101,10 +1117,13 @@ export async function handleAIScheduleTool(params: {
   let matchedService: (typeof services)[number] | null = explicitService ?? pendingService ?? null;
 
   if (!matchedService && !isCancel && !isReschedule && !isListMyAppts) {
-    if (wantsGeneralOrInitial && generalFallback) {
+    if ((wantsGeneralOrInitial || hasAutoSymptom) && generalFallback) {
       matchedService = generalFallback;
-      triageFallbackNotice =
-        `Como você não direcionou para um serviço específico, vou te direcionar para o nosso serviço geral (*${generalFallback.name}* — consulta de triagem inicial).\n\n`;
+      triageFallbackNotice = hasAutoSymptom
+        ? `Entendi! Já anotei o relato sobre o veículo. Para identificarmos a causa com segurança na oficina, direcionei para *${generalFallback.name}*.\n\n`
+        : segmentProfile === 'auto'
+          ? `Como você não especificou um serviço exato, vou te direcionar para *${generalFallback.name}* (avaliação técnica inicial).\n\n`
+          : `Como você não direcionou para um serviço específico, vou te direcionar para o nosso serviço geral (*${generalFallback.name}* — consulta de triagem inicial).\n\n`;
     } else if (services.length > 0) {
       // NEVER silently assume a service when the customer hasn't told us yet!
       // Preserve any date/time/professional they already mentioned so they don't repeat it.

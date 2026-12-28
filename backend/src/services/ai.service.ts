@@ -1754,13 +1754,13 @@ export async function generateAgentReply(params: {
       ctx.stage = 'greeting';
       const firstGreetings: Record<string, string[]> = {
         Consultivo: [
-          `Oi! Tudo bem? Sou a ${shortAgentName}, da ${tenantName}. Como posso te ajudar hoje?`,
-          `Olá! Aqui é a ${shortAgentName}, da ${tenantName}. Em que posso te ajudar hoje?`,
+          `Oi! Tudo bem? Sou ${shortAgentName}, da ${tenantName}. Como posso te ajudar hoje?`,
+          `Olá! Aqui é ${shortAgentName}, da ${tenantName}. Em que posso te ajudar hoje?`,
         ],
         Amigável: [
-          `Oi! Tudo bem por aí? Sou a ${shortAgentName}, da ${tenantName}. Me conta, como posso te ajudar hoje?`,
+          `Oi! Tudo bem por aí? Sou ${shortAgentName}, da ${tenantName}. Me conta, como posso te ajudar hoje?`,
         ],
-        Direto: [`Olá! Sou a ${shortAgentName}, da ${tenantName}. Como posso ajudar?`],
+        Direto: [`Olá! Sou ${shortAgentName}, da ${tenantName}. Como posso ajudar?`],
       };
       return finalize({
         text: pickVaried(firstGreetings[tone] ?? firstGreetings.Consultivo, ctx),
