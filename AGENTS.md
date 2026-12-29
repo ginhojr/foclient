@@ -21,6 +21,9 @@
    - Apenas `SUPER_ADMIN` pode alternar tenant via header `x-tenant-id`.
    - Nunca comite segredos, arquivos `.env` ou pastas de sessão WhatsApp (`.wa_sessions`).
    - Para qualquer mudança em `backend/prisma/schema.prisma`, lembre-se de rodar (no WSL) `npx prisma generate` e `npm run prisma:push` (ou migration) antes dos testes.
+5. **Fluxo de Branches & Proteção de Produção (GitHub):**
+   - **Nunca dê `git push` direto na `deploy/production`** (ela possui `autoDeploy: true` no Render e publica imediatamente em produção).
+   - Trabalhe sempre em branch curta (`feat/...`, `fix/...`), integre em **`main` (homologação)** para validar e só promova para `deploy/production` via **Pull Request** com o CI (`.github/workflows/ci.yml`) verde.
 
 ---
 
@@ -218,3 +221,4 @@ Documentação interativa completa em `http://localhost:3333/docs` (Swagger/Open
 
 - **Fase 2 & Produção (2026-12-04 a 12-26):** `Waitlist`, Óticas, Multi-LLM, skills `v2.1.0`, áudio, batching 3,5s, `@lid`, Campanhas, Onboarding multi-nicho, Baileys `7.3.0` + AES-256 no Neon, deploy `foclient.com`/`api.foclient.com`, trial 30d, CEP+feriados, Round Robin, `ServiceProtocol`, QA-V3 (17 fixes + DEF-17) e calibração IA (255 + 20/20 cenários conversacionais).
 - **Resiliência Neon/Render & Timeout Front (2026-12-28):** `GET /api/live` (zero-DB) no `render.yaml`, `GET /api/health` leve (`?db=1` com timeout 4s), schedulers adaptativos (15 min ocioso em prod para auto-suspend do Neon), handler HTTP `503` em falha de DB e `fetchWithTimeout` (20s/45s) em `frontend/src/services/api.ts`.
+- **Validadores & Governança CI/CD (2026-12-29):** validadores offline de CPF/CNPJ/RG/CRM-CRO-CRBM/e-mail/senha (`document-validators.ts`, `documentValidators.ts` + 8 testes), CI (`.github/workflows/ci.yml`), template de PR e regra de branches (`feat/*` → `main` → PR `deploy/production`).
