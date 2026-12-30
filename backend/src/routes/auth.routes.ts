@@ -35,9 +35,12 @@ const cleanEmailSchema = z
 const strongPasswordSchema = z
   .string()
   .min(8, 'A senha deve ter pelo menos 8 caracteres.')
+  .refine((v) => /[A-Z]/.test(v), 'A senha deve conter pelo menos uma letra maiúscula.')
+  .refine((v) => /[a-z]/.test(v), 'A senha deve conter pelo menos uma letra minúscula.')
+  .refine((v) => /\d/.test(v), 'A senha deve conter pelo menos um número.')
   .refine(
-    (v) => /[A-Za-z]/.test(v) && /\d/.test(v),
-    'A senha deve conter pelo menos uma letra e um número.'
+    (v) => /[^A-Za-z0-9\s]/.test(v),
+    'A senha deve conter pelo menos um caractere especial (ex.: @, #, !, $).'
   );
 
 const loginSchema = z.object({

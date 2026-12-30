@@ -23,6 +23,10 @@ import { useFoclient } from '../../context/FoclientContext';
 import { api } from '../../services/api';
 import { BusinessNiche } from '../../types/foclient';
 import { formatBRL } from '../../utils/foclientLogic';
+import {
+  evaluatePasswordStrength,
+  validateEmail,
+} from '../../utils/documentValidators';
 import { BrandLogo } from '../BrandLogo';
 
 const MVP_NICHES: {
@@ -167,6 +171,16 @@ export function LoginScreen({
 
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [touched, setTouched] = useState<{
+    companyName?: boolean;
+    name?: boolean;
+    email?: boolean;
+    password?: boolean;
+    confirmPassword?: boolean;
+  }>({});
+
+  const markTouched = (field: keyof typeof touched) =>
+    setTouched((prev) => (prev[field] ? prev : { ...prev, [field]: true }));
 
   useEffect(() => {
     setMode(initialMode);
@@ -182,6 +196,7 @@ export function LoginScreen({
     setPendingVerifyEmail(null);
     setDevCodeHint(null);
     setVerifyInfo(null);
+    setTouched({});
     // Never carry over pre-filled or demo credentials when switching to registration
     if (next === 'register') {
       setEmail('');
@@ -191,25 +206,49 @@ export function LoginScreen({
   };
 
   const validateEmailInput = (raw: string): string | null => {
-    if (/\s/.test(raw.trim())) {
-      return 'O e-mail não pode conter espaços.';
+    const res = validateEmail(raw);
+    return res.valid ? null : res.error || 'Informe um endereço de e-mail válido.';
+  };
+
+  const validatePasswordPolicy = (pass: string): string | null => {
+    const strength = evaluatePasswordStrength(pass);
+    if (!strength.rules.minLength) {
+      return 'A senha deve ter pelo menos 8 caracteres.';
     }
-    const clean = raw.trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean)) {
-      return 'Informe um endereço de e-mail válido (pessoal ou corporativo).';
+    if (!strength.rules.hasUppercase) {
+      return 'A senha deve incluir pelo menos uma letra maiúscula.';
+    }
+    if (!strength.rules.hasLowercase) {
+      return 'A senha deve incluir pelo menos uma letra minúscula.';
+    }
+    if (!strength.rules.hasNumber) {
+      return 'A senha deve incluir pelo menos um número.';
+    }
+    if (!strength.rules.hasSpecial) {
+      return 'A senha deve incluir pelo menos um caractere especial (ex.: @, #, !, $).';
     }
     return null;
   };
 
-  const validatePasswordPolicy = (pass: string): string | null => {
-    if (pass.length < 8) {
-      return 'A senha deve ter pelo menos 8 caracteres.';
-    }
-    if (!/[A-Za-z]/.test(pass) || !/\d/.test(pass)) {
-      return 'A senha deve incluir pelo menos uma letra e um número.';
-    }
-    return null;
-  };
+  const passwordStrength = evaluatePasswordStrength(password);
+  const companyNameError =
+    mode === 'register' && touched.companyName && companyName.trim().length < 2
+      ? 'Informe o nome da empresa (mín. 2 caracteres).'
+      : null;
+  const responsibleNameError =
+    mode === 'register' && touched.name && name.trim().length < 2
+      ? 'Informe o nome do responsável (mín. 2 caracteres).'
+      : null;
+  const emailFieldError = touched.email ? validateEmailInput(email) : null;
+  const emailFieldValid = touched.email && !emailFieldError && email.trim().length > 0;
+  const passwordFieldError =
+    mode === 'register' && touched.password ? validatePasswordPolicy(password) : null;
+  const confirmPasswordFieldError =
+    mode === 'register' &&
+    (touched.confirmPassword || confirmPassword.length > 0) &&
+    confirmPassword !== password
+      ? 'As senhas informadas não coincidem.'
+      : null;
 
   const handleAcceptInviteSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -282,6 +321,13 @@ export function LoginScreen({
     e.preventDefault();
     if (submitting || authLoading) return;
     setError(null);
+    setTouched({
+      companyName: true,
+      name: true,
+      email: true,
+      password: true,
+      confirmPassword: true,
+    });
 
     const emailErr = validateEmailInput(email);
     if (emailErr) {
@@ -671,7 +717,7 @@ export function LoginScreen({
                 </div>
               )}
 
-              <form onSubmit={handleSubmit} className="space-y-3.5" autoComplete="off">
+              <form onSubmit={handleSubmit} noValidate className="space-y-3.5" autoComplete="off">
                 {mode === 'register' && (
                   <>
                     {/* Selected Plan Banner */}
@@ -707,10 +753,21 @@ export function LoginScreen({
                           required
                           value={companyName}
                           onChange={(e) => setCompanyName(e.target.value)}
+                          onBlur={() => markTouched('companyName')}
+                          aria-invalid={Boolean(companyNameError)}
                           placeholder="Ex.: Oficina Auto Prime ou Clínica Vida"
-                          className="w-full pl-9 pr-3 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
+                          className={`w-full pl-9 pr-3 py-2.5 rounded-lg border ${
+                            companyNameError
+                              ? 'border-rose-400 dark:border-rose-500 focus:border-rose-500'
+                              : 'border-slate-200 dark:border-slate-700 focus:border-indigo-500'
+                          } bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 focus:outline-none`}
                         />
                       </div>
+                      {companyNameError && (
+                        <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">
+                          {companyNameError}
+                        </p>
+                      )}
                     </div>
 
                     <div>
@@ -763,10 +820,21 @@ export function LoginScreen({
                             required
                             value={name}
                             onChange={(e) => setName(e.target.value)}
+                            onBlur={() => markTouched('name')}
+                            aria-invalid={Boolean(responsibleNameError)}
                             placeholder="Seu nome completo"
-                            className="w-full pl-9 pr-3 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
+                            className={`w-full pl-9 pr-3 py-2.5 rounded-lg border ${
+                              responsibleNameError
+                                ? 'border-rose-400 dark:border-rose-500 focus:border-rose-500'
+                                : 'border-slate-200 dark:border-slate-700 focus:border-indigo-500'
+                            } bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 focus:outline-none`}
                           />
                         </div>
+                        {responsibleNameError && (
+                          <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">
+                            {responsibleNameError}
+                          </p>
+                        )}
                       </div>
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -798,15 +866,31 @@ export function LoginScreen({
                       required
                       value={email}
                       onChange={(e) => setEmail(e.target.value.replace(/\s+/g, ''))}
+                      onBlur={() => markTouched('email')}
+                      aria-invalid={Boolean(emailFieldError)}
                       placeholder="exemplo@email.com"
-                      className="w-full pl-9 pr-3 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
+                      className={`w-full pl-9 pr-3 py-2.5 rounded-lg border ${
+                        emailFieldError
+                          ? 'border-rose-400 dark:border-rose-500 focus:border-rose-500'
+                          : emailFieldValid
+                          ? 'border-emerald-400 dark:border-emerald-600 focus:border-emerald-500'
+                          : 'border-slate-200 dark:border-slate-700 focus:border-indigo-500'
+                      } bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 focus:outline-none`}
                     />
                   </div>
+                  {emailFieldError && (
+                    <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">
+                      {emailFieldError}
+                    </p>
+                  )}
                 </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Senha {mode === 'register' ? '(mín. 8 caracteres, letra e número) *' : ''}
+                    Senha{' '}
+                    {mode === 'register'
+                      ? '(8+ caracteres, maiúscula, minúscula, número e especial) *'
+                      : ''}
                   </label>
                   <div className="relative">
                     <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -815,8 +899,16 @@ export function LoginScreen({
                       required
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
+                      onBlur={() => markTouched('password')}
+                      aria-invalid={Boolean(passwordFieldError)}
                       placeholder={mode === 'register' ? 'Crie uma senha forte' : 'Digite sua senha'}
-                      className="w-full pl-9 pr-10 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
+                      className={`w-full pl-9 pr-10 py-2.5 rounded-lg border ${
+                        passwordFieldError
+                          ? 'border-rose-400 dark:border-rose-500 focus:border-rose-500'
+                          : mode === 'register' && password.length > 0 && passwordStrength.valid
+                          ? 'border-emerald-400 dark:border-emerald-600 focus:border-emerald-500'
+                          : 'border-slate-200 dark:border-slate-700 focus:border-indigo-500'
+                      } bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 focus:outline-none`}
                     />
                     <button
                       type="button"
@@ -827,6 +919,37 @@ export function LoginScreen({
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
+                  {mode === 'register' && (password.length > 0 || touched.password) && (
+                    <div className="mt-1.5 space-y-1">
+                      <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px]">
+                        {[
+                          { ok: passwordStrength.rules.minLength, label: '8+ caracteres' },
+                          { ok: passwordStrength.rules.hasUppercase, label: 'Maiúscula' },
+                          { ok: passwordStrength.rules.hasLowercase, label: 'Minúscula' },
+                          { ok: passwordStrength.rules.hasNumber, label: 'Número' },
+                          { ok: passwordStrength.rules.hasSpecial, label: 'Especial (@#!)' },
+                        ].map((rule) => (
+                          <span
+                            key={rule.label}
+                            className={
+                              rule.ok
+                                ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                                : touched.password
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }
+                          >
+                            {rule.ok ? '✓' : '•'} {rule.label}
+                          </span>
+                        ))}
+                      </div>
+                      {passwordFieldError && (
+                        <p className="text-[11px] text-rose-600 dark:text-rose-400">
+                          {passwordFieldError}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {mode === 'register' && (
@@ -842,8 +965,16 @@ export function LoginScreen({
                           required
                           value={confirmPassword}
                           onChange={(e) => setConfirmPassword(e.target.value)}
+                          onBlur={() => markTouched('confirmPassword')}
+                          aria-invalid={Boolean(confirmPasswordFieldError)}
                           placeholder="Repita a senha"
-                          className="w-full pl-9 pr-10 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
+                          className={`w-full pl-9 pr-10 py-2.5 rounded-lg border ${
+                            confirmPasswordFieldError
+                              ? 'border-rose-400 dark:border-rose-500 focus:border-rose-500'
+                              : confirmPassword.length > 0 && confirmPassword === password
+                              ? 'border-emerald-400 dark:border-emerald-600 focus:border-emerald-500'
+                              : 'border-slate-200 dark:border-slate-700 focus:border-indigo-500'
+                          } bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 focus:outline-none`}
                         />
                         <button
                           type="button"
@@ -858,6 +989,11 @@ export function LoginScreen({
                           )}
                         </button>
                       </div>
+                      {confirmPasswordFieldError && (
+                        <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">
+                          {confirmPasswordFieldError}
+                        </p>
+                      )}
                     </div>
 
                     {/* Tokenized Card for 30-day Free Trial (Sandbox) */}
