@@ -93,6 +93,7 @@ export class BaileysProvider implements IWhatsAppProvider {
       contactName: string;
       contactPhone: string;
       messages: string[];
+      quotedMessageId?: string | null;
     }
   >();
 
@@ -670,6 +671,15 @@ export class BaileysProvider implements IWhatsAppProvider {
           // Cache exact remoteJid so replies always reach this exact WhatsApp user (even on @lid)
           rt.jidByNormalizedPhone.set(normalizedPhone, remoteJid);
 
+          // Extract quoted/replied WhatsApp message ID (stanzaId) so replies to specific reminders work unambiguously
+          const quotedMessageId =
+            msg.message.extendedTextMessage?.contextInfo?.stanzaId ||
+            msg.message.audioMessage?.contextInfo?.stanzaId ||
+            msg.message.imageMessage?.contextInfo?.stanzaId ||
+            msg.message.videoMessage?.contextInfo?.stanzaId ||
+            msg.message.documentMessage?.contextInfo?.stanzaId ||
+            null;
+
           await this.handleIncomingWhatsAppMessage({
             tenantId,
             remoteJid,
@@ -677,6 +687,7 @@ export class BaileysProvider implements IWhatsAppProvider {
             pushName: msg.pushName?.trim() || formatPhoneDisplay(normalizedPhone),
             content: textContent.trim(),
             externalId,
+            quotedMessageId,
           });
         } catch (err) {
           console.error('[BaileysProvider] Error handling incoming WhatsApp message:', err);
@@ -728,8 +739,17 @@ export class BaileysProvider implements IWhatsAppProvider {
     pushName: string;
     content: string;
     externalId: string;
+    quotedMessageId?: string | null;
   }): Promise<void> {
-    const { tenantId, remoteJid, normalizedPhone, pushName, content, externalId } = params;
+    const {
+      tenantId,
+      remoteJid,
+      normalizedPhone,
+      pushName,
+      content,
+      externalId,
+      quotedMessageId,
+    } = params;
 
     // 0. Idempotency check: never duplicate messages re-delivered during reconnects
     if (externalId) {
@@ -924,9 +944,14 @@ export class BaileysProvider implements IWhatsAppProvider {
           existingBatch.messages.push(content);
         }
         existingBatch.remoteJid = remoteJid;
+        if (quotedMessageId) {
+          existingBatch.quotedMessageId = quotedMessageId;
+        }
       }
 
       const aggregatedMessages = existingBatch ? existingBatch.messages : [content];
+      const effectiveQuotedMessageId =
+        quotedMessageId ?? existingBatch?.quotedMessageId ?? null;
       const timer = setTimeout(() => {
         const batch = this.pendingAiBatches.get(batchKey);
         if (!batch) return;
@@ -945,6 +970,7 @@ export class BaileysProvider implements IWhatsAppProvider {
         contactName: contact.name,
         contactPhone: contact.phone,
         messages: aggregatedMessages,
+        quotedMessageId: effectiveQuotedMessageId,
       });
     }
   }
@@ -957,9 +983,18 @@ export class BaileysProvider implements IWhatsAppProvider {
     contactName: string;
     contactPhone: string;
     messages: string[];
+    quotedMessageId?: string | null;
   }): Promise<void> {
-    const { tenantId, conversationId, remoteJid, contactId, contactName, contactPhone, messages } =
-      batch;
+    const {
+      tenantId,
+      conversationId,
+      remoteJid,
+      contactId,
+      contactName,
+      contactPhone,
+      messages,
+      quotedMessageId,
+    } = batch;
 
     // Re-check latest conversation status in DB (in case human assumed during the 3.5s window or deleted)
     const conv = await prisma.conversation.findFirst({
@@ -990,6 +1025,7 @@ export class BaileysProvider implements IWhatsAppProvider {
       contactName,
       contactPhone,
       conversationHistory: history,
+      quotedMessageId,
     });
 
     const tenant = await prisma.tenant.update({
