@@ -1,0 +1,7 @@
+node_modules
+dist
+.env
+.env.*
+.wa_sessions
+*.log
+.DS_Store

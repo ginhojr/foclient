@@ -30,8 +30,28 @@ class WhatsAppManagerSingleton {
     return this.baileys;
   }
 
-  public async restorePersistedSessions(): Promise<void> {
-    await this.baileys.restorePersistedSessions();
+  public async sendText(tenantId: string, toPhone: string, text: string) {
+    const provider = await this.getProviderForTenant(tenantId);
+    return provider.sendText(tenantId, toPhone, text);
+  }
+
+  public async sendMedia(
+    tenantId: string,
+    toPhone: string,
+    mediaUrl: string,
+    caption?: string,
+    mediaType: 'image' | 'video' | 'document' | 'audio' = 'image'
+  ) {
+    const provider = await this.getProviderForTenant(tenantId);
+    return provider.sendMedia(tenantId, toPhone, mediaUrl, caption, mediaType);
+  }
+
+  public async restorePersistedSessions(delayMs = 0): Promise<void> {
+    await this.baileys.restorePersistedSessions(delayMs);
+  }
+
+  public async gracefulShutdown(): Promise<void> {
+    await this.baileys.gracefulShutdown();
   }
 }
 

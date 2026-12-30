@@ -5,7 +5,6 @@ import makeWASocket, {
   DisconnectReason,
   downloadMediaMessage,
   fetchLatestWaWebVersion,
-  useMultiFileAuthState,
   WASocket,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
@@ -16,6 +15,7 @@ import { prisma } from '../../lib/prisma';
 import { emitToTenant } from '../../lib/socket';
 import { generateAgentReply } from '../../services/ai.service';
 import { transcribeWhatsAppAudio } from '../../services/audio-transcription.service';
+import { assignConversationRoundRobin } from '../../services/queue-routing.service';
 import {
   formatPhoneDisplay,
   normalizePhoneDigits,
@@ -25,19 +25,30 @@ import {
 } from '../../services/serializer.service';
 import {
   ConnectionState,
+  ConnectOptions,
   IWhatsAppProvider,
   SendMessageResult,
   WhatsAppStatusInfo,
 } from './IWhatsAppProvider';
+import {
+  clearPersistedPrismaAuth,
+  hasPersistedPrismaAuth,
+  listPersistedPrismaAuthTenants,
+  migrateLocalSessionDirToPrismaIfNeeded,
+  usePrismaAuthState,
+} from './prismaAuthState';
 
 interface TenantSessionRuntime {
   sock: WASocket | null;
   status: ConnectionState;
+  statusDetail: string | null;
   qrCodeDataUrl: string | null;
   phoneNumber: string | null;
   reconnectAttempts: number;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
+  connectGuardTimer: ReturnType<typeof setTimeout> | null;
   hadCredsBeforeConnect: boolean;
+  autoRestoreFailed: boolean;
   sentExternalIds: Set<string>;
   processedExternalIds: Set<string>;
   jidByNormalizedPhone: Map<string, string>;
@@ -69,6 +80,8 @@ export class BaileysProvider implements IWhatsAppProvider {
   public readonly providerType = 'BAILEYS' as const;
   private sessions = new Map<string, TenantSessionRuntime>();
   private connectingLocks = new Map<string, Promise<WhatsAppStatusInfo>>();
+  private shuttingDown = false;
+  private startupRestoreTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingAiBatches = new Map<
     string,
     {
@@ -85,26 +98,105 @@ export class BaileysProvider implements IWhatsAppProvider {
   >();
 
   /**
-   * Automatically restores all persisted Multi-Device sessions on server startup
-   * so restarting Node.js or the machine never requires re-scanning the QR Code.
+   * Gracefully closes all active Baileys WebSocket connections on SIGTERM/SIGINT
+   * WITHOUT revoking Multi-Device credentials in PostgreSQL so rolling deploys
+   * on Render never trigger 440 stream-conflict battles between old and new containers.
    */
-  public async restorePersistedSessions(): Promise<void> {
-    if (process.env.DISABLE_WA_AUTORECONNECT === 'true') return;
-    const baseDir = path.resolve(process.cwd(), env.WHATSAPP_SESSIONS_DIR);
-    if (!fs.existsSync(baseDir)) return;
+  public async gracefulShutdown(): Promise<void> {
+    this.shuttingDown = true;
+    if (this.startupRestoreTimer) {
+      clearTimeout(this.startupRestoreTimer);
+      this.startupRestoreTimer = null;
+    }
 
-    const entries = fs.readdirSync(baseDir, { withFileTypes: true });
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const tenantId = entry.name;
-      if (!/^[0-9a-f-]{36}$/i.test(tenantId)) continue;
-      const credsFile = path.join(baseDir, tenantId, 'creds.json');
-      if (!fs.existsSync(credsFile)) continue;
+    for (const [tenantId, rt] of this.sessions.entries()) {
+      if (rt.reconnectTimer) {
+        clearTimeout(rt.reconnectTimer);
+        rt.reconnectTimer = null;
+      }
+      if (rt.connectGuardTimer) {
+        clearTimeout(rt.connectGuardTimer);
+        rt.connectGuardTimer = null;
+      }
+      if (rt.sock) {
+        const oldSock = rt.sock;
+        rt.sock = null;
+        try {
+          oldSock.ev.removeAllListeners('connection.update');
+          oldSock.ev.removeAllListeners('messages.upsert');
+          oldSock.end(undefined);
+          console.log(`[BaileysProvider] Gracefully closed socket for tenant ${tenantId} (creds preserved).`);
+        } catch {
+          // ignore shutdown close errors
+        }
+      }
+    }
+  }
 
-      console.log(`[BaileysProvider] Auto-restoring persisted WhatsApp session for tenant ${tenantId}...`);
-      this.connect(tenantId).catch((err) =>
-        console.warn(`[BaileysProvider] Auto-restore failed for ${tenantId}:`, err?.message || err)
+  /**
+   * Automatically restores all persisted Multi-Device sessions on server startup
+   * from Neon PostgreSQL (and migrates any legacy local `.wa_sessions` folder)
+   * so restarting Node.js or redeploying containers never requires re-scanning QR Code.
+   *
+   * Supports an optional startup delay (e.g. 12s in production) so rolling container deploys
+   * let the outgoing container release its WebSocket before the new container connects.
+   */
+  public async restorePersistedSessions(delayMs = 0): Promise<void> {
+    if (process.env.DISABLE_WA_AUTORECONNECT === 'true' || this.shuttingDown) return;
+
+    if (delayMs > 0) {
+      console.log(
+        `[BaileysProvider] Deferring persisted WhatsApp session restore by ${Math.round(delayMs / 1000)}s to avoid rolling-deploy conflict...`
       );
+      await new Promise<void>((resolve) => {
+        this.startupRestoreTimer = setTimeout(() => {
+          this.startupRestoreTimer = null;
+          resolve();
+        }, delayMs);
+      });
+      if (this.shuttingDown) return;
+    }
+
+    const tenantIds = new Set<string>();
+
+    try {
+      const dbTenants = await listPersistedPrismaAuthTenants();
+      for (const id of dbTenants) {
+        tenantIds.add(id);
+      }
+    } catch (err) {
+      console.warn('[BaileysProvider] Failed to list PostgreSQL WhatsApp sessions:', err);
+    }
+
+    // Legacy local disk check (migrates smoothly to PostgreSQL on first connect)
+    const baseDir = path.resolve(process.cwd(), env.WHATSAPP_SESSIONS_DIR);
+    if (fs.existsSync(baseDir)) {
+      const entries = fs.readdirSync(baseDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const tenantId = entry.name;
+        if (!/^[0-9a-f-]{36}$/i.test(tenantId)) continue;
+        const credsFile = path.join(baseDir, tenantId, 'creds.json');
+        if (fs.existsSync(credsFile)) {
+          tenantIds.add(tenantId);
+        }
+      }
+    }
+
+    let staggerIdx = 0;
+    for (const tenantId of tenantIds) {
+      if (this.shuttingDown) break;
+      const staggerMs = staggerIdx * 1000;
+      staggerIdx += 1;
+      setTimeout(() => {
+        if (this.shuttingDown) return;
+        console.log(
+          `[BaileysProvider] Auto-restoring persisted PostgreSQL WhatsApp session for tenant ${tenantId}...`
+        );
+        this.connect(tenantId, { initiatedByUser: false }).catch((err) =>
+          console.warn(`[BaileysProvider] Auto-restore failed for ${tenantId}:`, err?.message || err)
+        );
+      }, staggerMs);
     }
   }
 
@@ -118,11 +210,14 @@ export class BaileysProvider implements IWhatsAppProvider {
       rt = {
         sock: null,
         status: 'DISCONNECTED',
+        statusDetail: null,
         qrCodeDataUrl: null,
         phoneNumber: null,
         reconnectAttempts: 0,
         reconnectTimer: null,
+        connectGuardTimer: null,
         hadCredsBeforeConnect: false,
+        autoRestoreFailed: false,
         sentExternalIds: new Set<string>(),
         processedExternalIds: new Set<string>(),
         jidByNormalizedPhone: new Map<string, string>(),
@@ -184,28 +279,47 @@ export class BaileysProvider implements IWhatsAppProvider {
     }
   }
 
-  public async connect(tenantId: string): Promise<WhatsAppStatusInfo> {
+  public async connect(
+    tenantId: string,
+    options: ConnectOptions = {}
+  ): Promise<WhatsAppStatusInfo> {
+    if (this.shuttingDown) {
+      return this.getStatus(tenantId);
+    }
+
     const existingLock = this.connectingLocks.get(tenantId);
-    if (existingLock) {
+    if (existingLock && !options.fresh) {
       return existingLock;
     }
 
-    const promise = this.connectInternal(tenantId).finally(() => {
-      this.connectingLocks.delete(tenantId);
+    const promise = this.connectInternal(tenantId, options).finally(() => {
+      if (this.connectingLocks.get(tenantId) === promise) {
+        this.connectingLocks.delete(tenantId);
+      }
     });
     this.connectingLocks.set(tenantId, promise);
     return promise;
   }
 
-  private async connectInternal(tenantId: string): Promise<WhatsAppStatusInfo> {
+  private async connectInternal(
+    tenantId: string,
+    options: ConnectOptions = {}
+  ): Promise<WhatsAppStatusInfo> {
     const rt = this.getOrCreateRuntime(tenantId);
+    const initiatedByUser = Boolean(options.initiatedByUser);
+    const effectiveFresh =
+      Boolean(options.fresh) || (initiatedByUser && rt.autoRestoreFailed);
 
     if (rt.reconnectTimer) {
       clearTimeout(rt.reconnectTimer);
       rt.reconnectTimer = null;
     }
+    if (rt.connectGuardTimer) {
+      clearTimeout(rt.connectGuardTimer);
+      rt.connectGuardTimer = null;
+    }
 
-    if (rt.sock && (rt.status === 'CONNECTED' || rt.status === 'QR_READY')) {
+    if (!effectiveFresh && rt.sock && (rt.status === 'CONNECTED' || rt.status === 'QR_READY')) {
       return this.getStatus(tenantId);
     }
 
@@ -221,42 +335,100 @@ export class BaileysProvider implements IWhatsAppProvider {
       }
     }
 
+    const sessionDir = this.getSessionDir(tenantId);
+
+    if (effectiveFresh) {
+      rt.phoneNumber = null;
+      rt.reconnectAttempts = 0;
+      rt.autoRestoreFailed = false;
+      try {
+        await clearPersistedPrismaAuth(tenantId);
+      } catch (err) {
+        console.warn('[BaileysProvider] Failed clearing stale PostgreSQL auth for fresh QR:', err);
+      }
+      try {
+        fs.rmSync(sessionDir, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+    } else {
+      await migrateLocalSessionDirToPrismaIfNeeded(tenantId, sessionDir);
+    }
+
+    const { state, saveCreds, hadExistingCreds } = await usePrismaAuthState(tenantId);
+    rt.hadCredsBeforeConnect = hadExistingCreds;
+    rt.autoRestoreFailed = false;
     rt.status = 'CONNECTING';
     rt.qrCodeDataUrl = null;
+    rt.statusDetail = hadExistingCreds
+      ? 'Restaurando sessão salva do WhatsApp...'
+      : 'Conectando ao WhatsApp e gerando QR Code...';
+
     await this.syncInstanceDb(tenantId, 'CONNECTING');
     emitToTenant(tenantId, 'whatsapp:status', {
       tenantId,
       status: 'CONNECTING',
+      statusDetail: rt.statusDetail,
       provider: 'BAILEYS',
       engineName: 'Baileys Multi-Device WebSocket',
     });
 
-    const sessionDir = this.getSessionDir(tenantId);
-    fs.mkdirSync(sessionDir, { recursive: true });
-    rt.hadCredsBeforeConnect = fs.existsSync(path.join(sessionDir, 'creds.json'));
-
-    const { state, saveCreds } = await useMultiFileAuthState(sessionDir);
     const version = await resolveLiveWaVersion();
 
     const sock = makeWASocket({
       version,
       auth: state,
       logger: silentLogger as any,
-      printQRInTerminal: false,
       browser: Browsers.ubuntu('Chrome'),
+      connectTimeoutMs: 20000,
+      defaultQueryTimeoutMs: 60000,
       syncFullHistory: false,
       markOnlineOnConnect: false,
     });
 
     rt.sock = sock;
 
+    // Guard against stalled handshakes so a session can never stay stuck in CONNECTING forever
+    rt.connectGuardTimer = setTimeout(async () => {
+      if (rt.sock === sock && rt.status === 'CONNECTING') {
+        console.warn(
+          `[BaileysProvider] Handshake timeout (22s) in CONNECTING for tenant ${tenantId}; resetting socket.`
+        );
+        rt.autoRestoreFailed = rt.hadCredsBeforeConnect;
+        rt.statusDetail =
+          'Tempo limite ao conectar com o WhatsApp. Clique em "Conectar WhatsApp (QR Code)" ou "Forçar Novo QR Code".';
+        rt.sock = null;
+        rt.status = 'DISCONNECTED';
+        try {
+          sock.ev.removeAllListeners('connection.update');
+          sock.end(new Error('WhatsApp handshake timeout'));
+        } catch {
+          // ignore
+        }
+        await this.syncInstanceDb(tenantId, 'DISCONNECTED', rt.phoneNumber);
+        emitToTenant(tenantId, 'whatsapp:status', {
+          tenantId,
+          status: 'DISCONNECTED',
+          statusDetail: rt.statusDetail,
+          phoneNumber: rt.phoneNumber,
+          qrCode: null,
+          provider: 'BAILEYS',
+          engineName: 'Baileys Multi-Device WebSocket',
+        });
+      }
+    }, 22000);
+
     sock.ev.on('creds.update', saveCreds);
 
     sock.ev.on('connection.update', async (update) => {
-      if (rt.sock && rt.sock !== sock) return;
+      if (this.shuttingDown || (rt.sock && rt.sock !== sock)) return;
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
+        if (rt.connectGuardTimer) {
+          clearTimeout(rt.connectGuardTimer);
+          rt.connectGuardTimer = null;
+        }
         try {
           const dataUrl = await QRCode.toDataURL(qr, {
             width: 320,
@@ -264,19 +436,23 @@ export class BaileysProvider implements IWhatsAppProvider {
             color: { dark: '#0f172a', light: '#ffffff' },
           });
           rt.status = 'QR_READY';
+          rt.statusDetail = 'Escaneie o QR Code com o WhatsApp do seu celular.';
           rt.qrCodeDataUrl = dataUrl;
           rt.reconnectAttempts = 0;
+          rt.autoRestoreFailed = false;
           await this.syncInstanceDb(tenantId, 'QR_READY');
 
           emitToTenant(tenantId, 'whatsapp:qr', {
             tenantId,
             qrCode: dataUrl,
             status: 'QR_READY',
+            statusDetail: rt.statusDetail,
             provider: 'BAILEYS',
           });
           emitToTenant(tenantId, 'whatsapp:status', {
             tenantId,
             status: 'QR_READY',
+            statusDetail: rt.statusDetail,
             qrCode: dataUrl,
             provider: 'BAILEYS',
             engineName: 'Baileys Multi-Device WebSocket',
@@ -287,19 +463,26 @@ export class BaileysProvider implements IWhatsAppProvider {
       }
 
       if (connection === 'open') {
+        if (rt.connectGuardTimer) {
+          clearTimeout(rt.connectGuardTimer);
+          rt.connectGuardTimer = null;
+        }
         const rawUserId = sock.user?.id ?? '';
         const rawPhone = rawUserId.split(':')[0]?.split('@')[0] ?? '';
         const formattedPhone = rawPhone ? formatPhoneDisplay(rawPhone) : null;
 
         rt.status = 'CONNECTED';
+        rt.statusDetail = null;
         rt.qrCodeDataUrl = null;
         rt.phoneNumber = formattedPhone;
         rt.reconnectAttempts = 0;
+        rt.autoRestoreFailed = false;
 
         await this.syncInstanceDb(tenantId, 'CONNECTED', formattedPhone);
         emitToTenant(tenantId, 'whatsapp:status', {
           tenantId,
           status: 'CONNECTED',
+          statusDetail: null,
           phoneNumber: formattedPhone,
           qrCode: null,
           provider: 'BAILEYS',
@@ -308,12 +491,22 @@ export class BaileysProvider implements IWhatsAppProvider {
       }
 
       if (connection === 'close') {
+        if (this.shuttingDown) return;
+        if (rt.connectGuardTimer) {
+          clearTimeout(rt.connectGuardTimer);
+          rt.connectGuardTimer = null;
+        }
         const statusCode = (lastDisconnect?.error as any)?.output?.statusCode;
+        const disconnectMsg = (lastDisconnect?.error as any)?.message || 'unknown';
+        console.warn(
+          `[BaileysProvider] Connection closed for tenant ${tenantId} (statusCode=${statusCode ?? 'none'}, msg=${disconnectMsg}, attempts=${rt.reconnectAttempts})`
+        );
         // ONLY wipe persisted credentials when WhatsApp explicitly revoked/logged out the session (401)
         // or reported a corrupted session (500 badSession). NEVER wipe on 405, 440, 515, 408 or network drops!
         const isExplicitLogout =
           statusCode === DisconnectReason.loggedOut ||
           statusCode === DisconnectReason.badSession;
+        const isConnectionReplaced = statusCode === DisconnectReason.connectionReplaced;
         const isQrExpired = statusCode === DisconnectReason.timedOut && rt.status === 'QR_READY';
 
         rt.sock = null;
@@ -323,10 +516,20 @@ export class BaileysProvider implements IWhatsAppProvider {
           cachedWaVersion = null; // Refresh WA Web protocol version while KEEPING creds.json intact!
         }
 
+        const maxReconnectAttempts = isConnectionReplaced ? 4 : 5;
+
         if (isExplicitLogout) {
           rt.phoneNumber = null;
           rt.status = 'DISCONNECTED';
+          rt.statusDetail =
+            'Sessão encerrada pelo WhatsApp no celular. Clique em "Conectar WhatsApp (QR Code)" para parear novamente.';
           rt.reconnectAttempts = 0;
+          rt.autoRestoreFailed = false;
+          try {
+            await clearPersistedPrismaAuth(tenantId);
+          } catch (err) {
+            console.warn('[BaileysProvider] Failed to clear PostgreSQL auth state:', err);
+          }
           try {
             fs.rmSync(sessionDir, { recursive: true, force: true });
           } catch {
@@ -336,29 +539,43 @@ export class BaileysProvider implements IWhatsAppProvider {
           emitToTenant(tenantId, 'whatsapp:status', {
             tenantId,
             status: 'DISCONNECTED',
+            statusDetail: rt.statusDetail,
             phoneNumber: null,
             qrCode: null,
             provider: 'BAILEYS',
             engineName: 'Baileys Multi-Device WebSocket',
           });
-        } else if (isQrExpired || rt.reconnectAttempts >= 5) {
+        } else if (isQrExpired || rt.reconnectAttempts >= maxReconnectAttempts) {
           rt.status = 'DISCONNECTED';
           rt.reconnectAttempts = 0;
+          rt.autoRestoreFailed = !isQrExpired && rt.hadCredsBeforeConnect;
+          rt.statusDetail = isQrExpired
+            ? 'O QR Code expirou antes da leitura. Clique em "Conectar WhatsApp (QR Code)" para gerar um novo.'
+            : isConnectionReplaced
+              ? 'Sessão temporariamente substituída durante atualização do servidor. Clique em "Conectar WhatsApp (QR Code)" para retomar.'
+              : 'A sessão anterior perdeu sincronismo com o WhatsApp. Clique em "Conectar WhatsApp (QR Code)" para gerar um novo QR Code.';
           await this.syncInstanceDb(tenantId, 'DISCONNECTED', rt.phoneNumber);
           emitToTenant(tenantId, 'whatsapp:status', {
             tenantId,
             status: 'DISCONNECTED',
+            statusDetail: rt.statusDetail,
             phoneNumber: rt.phoneNumber,
             qrCode: null,
             provider: 'BAILEYS',
             engineName: 'Baileys Multi-Device WebSocket',
           });
         } else if (rt.status !== 'DISCONNECTED') {
-          // Automatic reconnect preserving persisted creds.json (handles 515 restartRequired, 405 version refresh, network hiccups)
+          // Automatic reconnect preserving persisted creds.json (handles 515 restartRequired, 405 version refresh, 440 rolling deploy overlap, network hiccups)
           rt.reconnectAttempts += 1;
-          const delayMs = Math.min(1500 * rt.reconnectAttempts, 6000);
+          const delayMs = isConnectionReplaced
+            ? Math.min(8000 * rt.reconnectAttempts, 24000)
+            : Math.min(1500 * rt.reconnectAttempts, 6000);
+          rt.statusDetail = isConnectionReplaced
+            ? 'Sincronizando sessão após atualização do servidor...'
+            : `Reconectando sessão WhatsApp (tentativa ${rt.reconnectAttempts}/${maxReconnectAttempts})...`;
           rt.reconnectTimer = setTimeout(() => {
-            this.connect(tenantId).catch((err) =>
+            if (this.shuttingDown) return;
+            this.connect(tenantId, { initiatedByUser: false }).catch((err) =>
               console.error('[BaileysProvider] Reconnect error:', err)
             );
           }, delayMs);
@@ -478,17 +695,39 @@ export class BaileysProvider implements IWhatsAppProvider {
       }
     });
 
-    // Wait up to 4.5s so QR Code (or auto-reconnect) is returned directly in the HTTP response too!
+    // Wait for QR Code (or auto-reconnect) so it is returned directly in the HTTP response too
+    const waitLimitMs = initiatedByUser ? 8500 : 4500;
     await new Promise<void>((resolve) => {
       let elapsed = 0;
       const interval = setInterval(() => {
         elapsed += 200;
-        if (rt.status === 'QR_READY' || rt.status === 'CONNECTED' || elapsed >= 4500) {
+        if (
+          rt.status === 'QR_READY' ||
+          rt.status === 'CONNECTED' ||
+          rt.status === 'DISCONNECTED' ||
+          elapsed >= waitLimitMs
+        ) {
           clearInterval(interval);
           resolve();
         }
       }, 200);
     });
+
+    // Self-healing fallback: when the user explicitly clicked "Conectar WhatsApp (QR Code)"
+    // and stale persisted credentials did not reconnect within 8.5s, discard stale auth keys
+    // and immediately generate a fresh scannable QR Code instead of staying stuck in CONNECTING.
+    if (
+      initiatedByUser &&
+      hadExistingCreds &&
+      !effectiveFresh &&
+      rt.status === 'CONNECTING' &&
+      !this.shuttingDown
+    ) {
+      console.warn(
+        `[BaileysProvider] Stale persisted creds stalled for tenant ${tenantId} on user connect; switching to fresh QR Code.`
+      );
+      return this.connectInternal(tenantId, { fresh: true, initiatedByUser: true });
+    }
 
     return this.getStatus(tenantId);
   }
@@ -565,6 +804,20 @@ export class BaileysProvider implements IWhatsAppProvider {
           lastInteractionAt: new Date(),
         },
       });
+    } else if (
+      pushName &&
+      pushName.trim().length >= 2 &&
+      !/^[\s+\d()\-]+$/.test(pushName.trim()) &&
+      (!contact.name ||
+        /^[\s+\d()\-]+$/.test(contact.name.trim()) ||
+        contact.name.trim() === contact.phone.trim() ||
+        /^cliente(\s+whatsapp)?$/i.test(contact.name.trim()))
+    ) {
+      // Enrich legacy/outbound-created phone-only contact with the real WhatsApp pushName
+      contact = await prisma.contact.update({
+        where: { id: contact.id },
+        data: { name: pushName.trim() },
+      });
     }
 
     // Cache remoteJid for contact's stored phone digits as well
@@ -638,6 +891,7 @@ export class BaileysProvider implements IWhatsAppProvider {
     const fullConv = await prisma.conversation.findUnique({
       where: { id: conversation.id },
       include: {
+        assignedUser: { select: { id: true, name: true, role: true } },
         messages: {
           include: { pixCharge: true },
           orderBy: { createdAt: 'asc' },
@@ -654,6 +908,28 @@ export class BaileysProvider implements IWhatsAppProvider {
       conversation: fullConv ? serializeConversation(fullConv) : null,
       message: serializeMessage(savedMsg),
     });
+
+    // 4b. Fire deterministic automation triggers (non-blocking, dynamic import avoids cycle)
+    void import('../../services/automation-engine.service')
+      .then(({ emitAutomationEvent }) => {
+        if (isNewContact) {
+          void emitAutomationEvent({
+            tenantId,
+            triggerType: 'LEAD_CREATED',
+            contactId: contact.id,
+            eventId: `wa-lead:${contact.id}`,
+            payload: { message: content },
+          });
+        }
+        void emitAutomationEvent({
+          tenantId,
+          triggerType: 'MESSAGE_RECEIVED',
+          contactId: contact.id,
+          eventId: `wa-msg:${savedMsg.id}`,
+          payload: { message: content, conversationId: conversation.id },
+        });
+      })
+      .catch(() => {});
 
     // 5. If Conversation is in BOT mode (IA Active), debounce & aggregate consecutive client messages (3.5s window)
     if (conversation.status === 'BOT') {
@@ -734,7 +1010,9 @@ export class BaileysProvider implements IWhatsAppProvider {
     if (!conv || conv.status !== 'BOT') return;
 
     const combinedUserMessage = messages.join('\n').trim();
-    const history = conv.messages.slice(-10).map((m) => ({
+    // Exclude the trailing messages that belong to the current incoming batch so the LLM doesn't see the latest prompt duplicated
+    const priorMessages = conv.messages.slice(0, Math.max(0, conv.messages.length - messages.length));
+    const history = priorMessages.slice(-10).map((m) => ({
       sender: m.senderName,
       content: m.content,
     }));
@@ -778,13 +1056,16 @@ export class BaileysProvider implements IWhatsAppProvider {
     });
 
     if (aiResult.triggeredHandoff) {
-      await prisma.conversation.update({
-        where: { id: conv.id },
-        data: {
-          status: 'PENDING',
-          lastMessageAt: new Date(),
-        },
+      // Distribute atomically via Round Robin to next active & available attendant (or leave pending in queue)
+      const rr = await assignConversationRoundRobin({
+        tenantId,
+        conversationId: conv.id,
+        reason: `Transbordo automático IA (${contactName})`,
       });
+
+      const handoffNote = rr.assignedUser
+        ? `Transbordo automático acionado: ${contactName} encaminhado(a) para ${rr.assignedUser.name}.`
+        : `Transbordo automático acionado: ${contactName} aguardando na fila (nenhum atendente disponível no momento).`;
 
       await prisma.message.create({
         data: {
@@ -792,7 +1073,7 @@ export class BaileysProvider implements IWhatsAppProvider {
           conversationId: conv.id,
           senderType: 'INTERNAL_NOTE',
           senderName: 'Controle de Transbordo IA',
-          content: `Transbordo automático acionado: ${contactName} solicitou humano ou demonstrou urgência.`,
+          content: handoffNote,
         },
       });
 
@@ -800,6 +1081,8 @@ export class BaileysProvider implements IWhatsAppProvider {
         tenantId,
         conversationId: conv.id,
         contactName,
+        assignedUserId: rr.assignedUser?.id ?? null,
+        assignedUserName: rr.assignedUser?.name ?? null,
         reason: combinedUserMessage,
       });
     } else {
@@ -812,6 +1095,7 @@ export class BaileysProvider implements IWhatsAppProvider {
     const updatedConv = await prisma.conversation.findUnique({
       where: { id: conv.id },
       include: {
+        assignedUser: { select: { id: true, name: true, role: true } },
         messages: {
           include: { pixCharge: true },
           orderBy: { createdAt: 'asc' },
@@ -836,6 +1120,10 @@ export class BaileysProvider implements IWhatsAppProvider {
       clearTimeout(rt.reconnectTimer);
       rt.reconnectTimer = null;
     }
+    if (rt?.connectGuardTimer) {
+      clearTimeout(rt.connectGuardTimer);
+      rt.connectGuardTimer = null;
+    }
 
     if (rt?.sock) {
       const oldSock = rt.sock;
@@ -854,9 +1142,17 @@ export class BaileysProvider implements IWhatsAppProvider {
 
     if (rt) {
       rt.status = 'DISCONNECTED';
+      rt.statusDetail = null;
       rt.qrCodeDataUrl = null;
       rt.phoneNumber = null;
       rt.reconnectAttempts = 0;
+      rt.autoRestoreFailed = false;
+    }
+
+    try {
+      await clearPersistedPrismaAuth(tenantId);
+    } catch (err) {
+      console.warn('[BaileysProvider] Failed clearing PostgreSQL auth on disconnect:', err);
     }
 
     try {
@@ -878,7 +1174,8 @@ export class BaileysProvider implements IWhatsAppProvider {
 
   private async resolveTargetJid(
     rt: TenantSessionRuntime,
-    toPhone: string
+    toPhone: string,
+    skipCache = false
   ): Promise<string> {
     if (toPhone.includes('@')) return toPhone;
     const digits = normalizePhoneDigits(toPhone);
@@ -886,8 +1183,10 @@ export class BaileysProvider implements IWhatsAppProvider {
       throw new Error('Número de telefone inválido para envio no WhatsApp.');
     }
 
-    const cachedJid = rt.jidByNormalizedPhone.get(digits);
-    if (cachedJid) return cachedJid;
+    if (!skipCache) {
+      const cachedJid = rt.jidByNormalizedPhone.get(digits);
+      if (cachedJid) return cachedJid;
+    }
 
     if (rt.sock) {
       try {
@@ -905,8 +1204,17 @@ export class BaileysProvider implements IWhatsAppProvider {
             return altResults[0].jid;
           }
         }
-      } catch {
-        // Fallback to standard JID construction
+        // Brazilian missing 9th digit fallback (12 digits -> insert 9 after DDD)
+        if (digits.startsWith('55') && digits.length === 12) {
+          const with9 = digits.slice(0, 4) + '9' + digits.slice(4);
+          const altResults = await rt.sock.onWhatsApp(with9);
+          if (altResults && altResults.length > 0 && altResults[0].exists) {
+            rt.jidByNormalizedPhone.set(digits, altResults[0].jid);
+            return altResults[0].jid;
+          }
+        }
+      } catch (err) {
+        console.warn('[BaileysProvider] onWhatsApp lookup fallback:', (err as any)?.message || err);
       }
     }
 
@@ -957,8 +1265,25 @@ export class BaileysProvider implements IWhatsAppProvider {
       };
     }
 
+    const digits = normalizePhoneDigits(toPhone);
     const jid = await this.resolveTargetJid(rt, toPhone);
-    return this.sendTextToJid(tenantId, jid, text);
+    try {
+      return await this.sendTextToJid(tenantId, jid, text);
+    } catch (err: any) {
+      console.warn(
+        `[BaileysProvider] sendText failed for jid=${jid} (tenant=${tenantId}):`,
+        err?.message || err
+      );
+      if (digits) {
+        rt.jidByNormalizedPhone.delete(digits);
+      }
+      // Retry once with a fresh JID lookup if the first attempt hit a stale JID or protocol error
+      const freshJid = await this.resolveTargetJid(rt, toPhone, true);
+      if (freshJid !== jid) {
+        return await this.sendTextToJid(tenantId, freshJid, text);
+      }
+      throw err;
+    }
   }
 
   public async sendMedia(
@@ -966,7 +1291,7 @@ export class BaileysProvider implements IWhatsAppProvider {
     toPhone: string,
     mediaUrl: string,
     caption?: string,
-    mediaType: 'image' | 'document' | 'audio' = 'image'
+    mediaType: 'image' | 'video' | 'document' | 'audio' = 'image'
   ): Promise<SendMessageResult> {
     const rt = this.getOrCreateRuntime(tenantId);
     if (!rt.sock || rt.status !== 'CONNECTED') {
@@ -1018,22 +1343,31 @@ export class BaileysProvider implements IWhatsAppProvider {
         provider: 'BAILEYS',
         engineName: 'Baileys Multi-Device WebSocket',
         status: rt.status,
+        statusDetail: rt.statusDetail,
         qrCode: rt.qrCodeDataUrl,
         phoneNumber: rt.phoneNumber ?? dbInstance?.phoneNumber ?? null,
         lastConnectedAt: dbInstance?.lastConnectedAt?.toISOString() ?? null,
       };
     }
 
-    // Auto-restore persisted session if credentials exist on disk and server restarted
+    // Auto-restore persisted session if credentials exist in Neon PostgreSQL (or legacy disk) after restart,
+    // BUT never loop forever if a previous restore attempt with those credentials already failed!
     const credsFile = path.join(this.getSessionDir(tenantId), 'creds.json');
-    if (fs.existsSync(credsFile) && (!rt || !rt.sock)) {
-      this.connect(tenantId).catch((err) =>
+    const hasPersisted =
+      (await hasPersistedPrismaAuth(tenantId)) || fs.existsSync(credsFile);
+    if (
+      !this.shuttingDown &&
+      hasPersisted &&
+      (!rt || (!rt.sock && !rt.autoRestoreFailed))
+    ) {
+      this.connect(tenantId, { initiatedByUser: false }).catch((err) =>
         console.error('[BaileysProvider] Background session restore error:', err)
       );
       return {
         provider: 'BAILEYS',
         engineName: 'Baileys Multi-Device WebSocket',
         status: 'CONNECTING',
+        statusDetail: 'Restaurando sessão salva do WhatsApp...',
         qrCode: null,
         phoneNumber: dbInstance?.phoneNumber ?? null,
         lastConnectedAt: dbInstance?.lastConnectedAt?.toISOString() ?? null,
@@ -1044,6 +1378,7 @@ export class BaileysProvider implements IWhatsAppProvider {
       provider: 'BAILEYS',
       engineName: 'Baileys Multi-Device WebSocket',
       status: 'DISCONNECTED',
+      statusDetail: rt?.statusDetail ?? null,
       qrCode: null,
       phoneNumber: dbInstance?.phoneNumber ?? null,
       lastConnectedAt: dbInstance?.lastConnectedAt?.toISOString() ?? null,

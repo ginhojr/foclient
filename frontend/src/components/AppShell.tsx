@@ -10,11 +10,13 @@ import {
   Kanban,
   LayoutDashboard,
   LogOut,
+  Megaphone,
   Menu,
   MessageSquare,
   Moon,
   QrCode,
   Search,
+  Settings,
   ShieldCheck,
   Smartphone,
   Sun,
@@ -25,6 +27,7 @@ import {
 import { useFoclient } from '../context/FoclientContext';
 import { ScreenId } from '../types/foclient';
 import { calculateTenantMetrics, getInitials } from '../utils/foclientLogic';
+import { BrandLogo } from './BrandLogo';
 
 const SCREEN_META: Record<ScreenId, { title: string; subtitle: string }> = {
   dashboard: {
@@ -38,6 +41,10 @@ const SCREEN_META: Record<ScreenId, { title: string; subtitle: string }> = {
   schedule: {
     title: 'Agenda Inteligente',
     subtitle: 'Calendário compartilhado em tempo real entre IA, WhatsApp e equipe',
+  },
+  campaigns: {
+    title: 'Campanhas e Automações',
+    subtitle: 'Fluxos visuais determinísticos, indicações, mídia WhatsApp e guardrails de IA',
   },
   optics: {
     title: 'Fornecedores',
@@ -62,6 +69,10 @@ const SCREEN_META: Record<ScreenId, { title: string; subtitle: string }> = {
   billing: {
     title: 'Financeiro & Planos',
     subtitle: 'Consumo da assinatura SaaS e histórico de recebimentos Pix',
+  },
+  onboarding: {
+    title: 'Configurações da Empresa',
+    subtitle: 'Configure perfil, unidades, CEP, feriados, serviços, profissionais e contas de acesso',
   },
   'super-admin': {
     title: 'Painel Super Admin',
@@ -94,6 +105,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     markAllNotificationsRead,
     openNotification,
     dismissToast,
+    toggleMyQueueAvailability,
   } = useFoclient();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -120,6 +132,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       badge: metrics.unreadTotal > 0 ? metrics.unreadTotal : undefined,
     },
     { id: 'schedule', label: 'Agenda Inteligente', icon: Calendar },
+    { id: 'campaigns', label: 'Campanhas e Automações', icon: Megaphone },
     {
       id: 'optics',
       label: 'Fornecedores',
@@ -135,6 +148,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       badge: isWaConnected ? 'ON' : isWaQrReady ? 'QR' : undefined,
     },
     { id: 'billing', label: 'Financeiro & Planos', icon: CreditCard },
+    ...(user?.role !== 'AGENT'
+      ? [{ id: 'onboarding' as ScreenId, label: 'Configurações da Empresa', icon: Settings }]
+      : []),
   ];
 
   const handleNavClick = (id: ScreenId) => {
@@ -147,13 +163,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Brand + Tenant Switcher */}
       <div className="p-4 border-b border-slate-200 dark:border-slate-800">
         <div className="flex items-center justify-between mb-3.5">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center text-white font-bold text-sm tracking-tight shadow-xs">
-              FC
-            </div>
-            <span className="text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
-              FOCLIENT
-            </span>
+          <div className="flex items-center">
+            <BrandLogo surface="auto" className="h-8 w-auto" />
           </div>
           <button
             type="button"
@@ -301,8 +312,36 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         )}
       </nav>
 
-      {/* Sidebar Footer: Real User Profile + Theme + Logout */}
-      <div className="p-3 border-t border-slate-200 dark:border-slate-800">
+      {/* Sidebar Footer: Real User Profile + Queue Status + Theme + Logout */}
+      <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+        {user && user.role !== 'SUPER_ADMIN' && (
+          <button
+            type="button"
+            onClick={toggleMyQueueAvailability}
+            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors ${
+              user.isAvailableForQueue !== false && !user.isOnVacation
+                ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-400'
+            }`}
+            title="Ative ou desative sua participação na fila circular de atendimento"
+          >
+            <span className="flex items-center gap-1.5 truncate">
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  user.isAvailableForQueue !== false && !user.isOnVacation
+                    ? 'bg-emerald-500'
+                    : 'bg-slate-400'
+                }`}
+              />
+              {user.isOnVacation
+                ? 'Em férias / ausente'
+                : user.isAvailableForQueue !== false
+                  ? 'Ativo na fila Round Robin'
+                  : 'Fora da fila de atendimento'}
+            </span>
+            <span className="text-[10px] underline shrink-0">Alterar</span>
+          </button>
+        )}
         <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 flex items-center justify-center text-xs font-semibold shrink-0">
@@ -345,7 +384,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="h-screen w-full flex overflow-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-64 shrink-0 h-full">{sidebarContent}</aside>
+      <aside className="hidden lg:block w-[272px] shrink-0 h-full">{sidebarContent}</aside>
 
       {/* Mobile Drawer Sidebar */}
       {mobileMenuOpen && (

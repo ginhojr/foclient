@@ -3,6 +3,7 @@ import {
   AIAgentConfig,
   AppNotification,
   AuthUser,
+  BusinessNiche,
   Contact,
   CrmStage,
   KnowledgeSource,
@@ -39,11 +40,36 @@ interface FoclientContextValue {
   login: (email: string, password: string) => Promise<void>;
   registerTenant: (payload: {
     companyName: string;
-    segment: string;
+    businessNiche: BusinessNiche;
+    segment?: string;
     name: string;
+    whatsappNumber?: string;
     email: string;
     password: string;
-  }) => Promise<void>;
+    selectedPlan?: 'STARTER' | 'GROWTH' | 'SCALE';
+    cardToken?: string;
+    cardBrand?: string;
+    cardLast4?: string;
+    billingConsent?: boolean;
+  }) => Promise<{
+    verificationRequired?: boolean;
+    email: string;
+    deliveryMode?: string;
+    message?: string;
+    devVerificationCode?: string;
+    firstChargeDate?: string;
+    firstChargeAmount?: number;
+  }>;
+  verifyEmailCode: (email: string, code: string) => Promise<void>;
+  acceptTeamInvite: (token: string, password: string) => Promise<void>;
+  toggleMyQueueAvailability: () => Promise<void>;
+  transferConversation: (
+    conversationId: string,
+    targetUserId?: string | null,
+    reason?: string
+  ) => Promise<void>;
+  showToast: (msg: string) => void;
+  refreshWorkspace: (preferredTenantId?: string) => Promise<void>;
   logout: () => void;
 
   // Workspace State
@@ -71,7 +97,7 @@ interface FoclientContextValue {
 
   // WhatsApp Real Engine
   refreshWhatsAppStatus: () => Promise<void>;
-  connectWhatsAppSession: () => Promise<void>;
+  connectWhatsAppSession: (options?: { fresh?: boolean }) => Promise<void>;
   disconnectWhatsAppSession: () => Promise<void>;
   sendDirectWhatsAppTest: (to: string, text: string) => Promise<void>;
 
@@ -141,6 +167,22 @@ function sortConversationsByRecent<T extends { lastMessageAtIso?: string; lastMe
   });
 }
 
+const THEME_STORAGE_KEY = 'foclient_theme';
+
+function readStoredTheme(userId?: string | null): ThemeMode {
+  try {
+    if (userId) {
+      const perUser = localStorage.getItem(`${THEME_STORAGE_KEY}:${userId}`);
+      if (perUser === 'dark' || perUser === 'light') return perUser;
+    }
+    const global = localStorage.getItem(THEME_STORAGE_KEY);
+    if (global === 'dark' || global === 'light') return global;
+  } catch {
+    // ignore storage errors
+  }
+  return 'light';
+}
+
 export function FoclientProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(false);
@@ -152,7 +194,7 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(
     INITIAL_TENANTS[0].conversations[0]?.id ?? null
   );
-  const [theme, setTheme] = useState<ThemeMode>('light');
+  const [theme, setTheme] = useState<ThemeMode>(() => readStoredTheme());
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [notifications, setNotifications] = useState<AppNotification[]>(INITIAL_NOTIFICATIONS);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -209,8 +251,8 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
     (async () => {
       try {
         const meRes = await api.me();
-        setUser(meRes.user);
         await loadWorkspaceFromBackend(meRes.user.tenantId);
+        setUser(meRes.user);
       } catch {
         clearAuthTokens();
         setUser(null);
@@ -232,6 +274,7 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
       setWhatsappStatus((prev) => ({
         ...prev,
         status: 'QR_READY',
+        statusDetail: payload.statusDetail ?? 'Escaneie o QR Code com o WhatsApp do seu celular.',
         qrCode: payload.qrCode,
       }));
     };
@@ -241,6 +284,7 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
       setWhatsappStatus((prev) => ({
         ...prev,
         status: payload.status ?? prev.status,
+        statusDetail: payload.statusDetail !== undefined ? payload.statusDetail : prev.statusDetail,
         qrCode: payload.qrCode !== undefined ? payload.qrCode : prev.qrCode,
         phoneNumber: payload.phoneNumber !== undefined ? payload.phoneNumber : prev.phoneNumber,
         engineName: payload.engineName ?? prev.engineName,
@@ -364,7 +408,14 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
     };
   }, [user, activeTenantId, loadWorkspaceFromBackend, showToast]);
 
-  // Sync dark mode class on <html>
+  // Restore per-user theme preference when user changes (preserving dark mode across F5 & logins)
+  useEffect(() => {
+    if (!user?.id) return;
+    const saved = readStoredTheme(user.id);
+    setTheme(saved);
+  }, [user?.id]);
+
+  // Sync dark mode class on <html> and persist preference in localStorage
   useEffect(() => {
     const root = document.documentElement;
     if (theme === 'dark') {
@@ -372,7 +423,15 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
     } else {
       root.classList.remove('dark');
     }
-  }, [theme]);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+      if (user?.id) {
+        localStorage.setItem(`${THEME_STORAGE_KEY}:${user.id}`, theme);
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [theme, user?.id]);
 
   // Global Ctrl+K / Cmd+K shortcut
   useEffect(() => {
@@ -398,9 +457,9 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await api.login(email, password);
       setAuthTokens(res.accessToken, res.refreshToken, res.user.tenantId);
-      setUser(res.user);
       await loadWorkspaceFromBackend(res.user.tenantId);
       setActiveScreen('dashboard');
+      setUser(res.user);
       showToast(`Bem-vindo(a), ${res.user.name}!`);
     } finally {
       setAuthLoading(false);
@@ -409,21 +468,110 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
 
   const registerTenant = async (payload: {
     companyName: string;
-    segment: string;
+    businessNiche: BusinessNiche;
+    segment?: string;
     name: string;
+    whatsappNumber?: string;
     email: string;
     password: string;
+    selectedPlan?: 'STARTER' | 'GROWTH' | 'SCALE';
+    cardToken?: string;
+    cardBrand?: string;
+    cardLast4?: string;
+    billingConsent?: boolean;
   }) => {
     setAuthLoading(true);
     try {
       const res = await api.register(payload);
+      if (res.verificationRequired) {
+        return res;
+      }
       setAuthTokens(res.accessToken, res.refreshToken, res.user.tenantId);
-      setUser(res.user);
       await loadWorkspaceFromBackend(res.user.tenantId);
-      setActiveScreen('dashboard');
-      showToast(`Empresa "${payload.companyName}" criada no Neon PostgreSQL!`);
+      setActiveScreen('onboarding');
+      setUser(res.user);
+      showToast(`Empresa "${payload.companyName}" criada! Vamos configurar sua empresa.`);
+      return res;
     } finally {
       setAuthLoading(false);
+    }
+  };
+
+  const verifyEmailCode = async (email: string, code: string) => {
+    setAuthLoading(true);
+    try {
+      const res = await api.verifyEmail(email, code);
+      setAuthTokens(res.accessToken, res.refreshToken, res.user.tenantId);
+      await loadWorkspaceFromBackend(res.user.tenantId);
+      setActiveScreen('onboarding');
+      setUser(res.user);
+      showToast('E-mail confirmado com sucesso! Bem-vindo(a) ao FOCLIENT.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const acceptTeamInvite = async (token: string, password: string) => {
+    setAuthLoading(true);
+    try {
+      const res = await api.acceptInvite(token, password);
+      setAuthTokens(res.accessToken, res.refreshToken, res.user.tenantId);
+      await loadWorkspaceFromBackend(res.user.tenantId);
+      setActiveScreen('dashboard');
+      setUser(res.user);
+      showToast(`Conta ativada com sucesso! Bem-vindo(a), ${res.user.name}.`);
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const toggleMyQueueAvailability = async () => {
+    if (!user) return;
+    const next = !(user.isAvailableForQueue ?? true);
+    try {
+      const res = await api.updateMyAvailability({ isAvailableForQueue: next });
+      setUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              isAvailableForQueue: res.availability?.isAvailableForQueue ?? next,
+              isOnVacation: res.availability?.isOnVacation ?? prev.isOnVacation,
+            }
+          : prev
+      );
+      showToast(
+        next
+          ? 'Você agora está ATIVO na fila circular de atendimento.'
+          : 'Você pausou sua participação na fila circular de atendimento.'
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Erro ao alterar disponibilidade na fila.');
+    }
+  };
+
+  const transferConversation = async (
+    conversationId: string,
+    targetUserId?: string | null,
+    reason?: string
+  ) => {
+    try {
+      const res = await api.transferConversation(conversationId, targetUserId ?? null, reason);
+      if (res.conversation) {
+        updateActiveTenant((tenant) => ({
+          ...tenant,
+          conversations: tenant.conversations.map((c) =>
+            c.id === conversationId ? res.conversation : c
+          ),
+        }));
+      }
+      showToast(
+        targetUserId
+          ? 'Atendimento transferido com histórico e protocolo preservados!'
+          : 'Atendimento distribuído via fila Round Robin!'
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Erro ao transferir atendimento.');
+      throw err;
     }
   };
 
@@ -481,14 +629,16 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const connectWhatsAppSession = async () => {
+  const connectWhatsAppSession = async (options?: { fresh?: boolean }) => {
     try {
-      const status = await api.connectWhatsApp();
+      const status = await api.connectWhatsApp(options);
       setWhatsappStatus(status);
       if (status.status === 'QR_READY') {
         showToast('QR Code gerado! Escaneie com o WhatsApp do seu celular.');
       } else if (status.status === 'CONNECTED') {
         showToast('WhatsApp conectado com sucesso!');
+      } else if (status.status === 'CONNECTING') {
+        showToast(status.statusDetail || 'Conectando ao WhatsApp e preparando QR Code...');
       }
     } catch (err: any) {
       showToast(err?.message || 'Erro ao iniciar sessão WhatsApp.');
@@ -959,6 +1109,12 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
         authLoading,
         login,
         registerTenant,
+        verifyEmailCode,
+        acceptTeamInvite,
+        toggleMyQueueAvailability,
+        transferConversation,
+        showToast,
+        refreshWorkspace: loadWorkspaceFromBackend,
         logout,
         tenants,
         activeTenantId,

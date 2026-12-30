@@ -1,0 +1,68 @@
+name: CI — Build e Testes
+
+on:
+  push:
+    branches:
+      - main
+      - deploy/production
+      - "feat/**"
+      - "fix/**"
+  pull_request:
+    branches:
+      - main
+      - deploy/production
+
+jobs:
+  backend-build:
+    name: Back-end (Prisma + TypeScript Build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Instalar dependências
+        run: npm ci
+
+      - name: Gerar Prisma Client
+        run: npx prisma generate
+
+      - name: Build TypeScript
+        run: npm run build
+
+  frontend-test-build:
+    name: Front-end (Testes + Vite Build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Instalar dependências
+        run: npm ci
+
+      - name: Rodar testes unitários
+        run: |
+          npx tsx --test src/utils/foclientLogic.test.ts
+          npx tsx --test src/utils/documentValidators.test.ts
+
+      - name: Build Vite
+        run: npm run build

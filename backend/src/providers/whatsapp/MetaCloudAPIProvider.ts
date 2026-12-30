@@ -121,7 +121,7 @@ export class MetaCloudAPIProvider implements IWhatsAppProvider {
     toPhone: string,
     mediaUrl: string,
     caption?: string,
-    mediaType: 'image' | 'document' | 'audio' = 'image'
+    mediaType: 'image' | 'video' | 'document' | 'audio' = 'image'
   ): Promise<SendMessageResult> {
     const creds = await this.getCredentials(tenantId);
     if (!creds) {

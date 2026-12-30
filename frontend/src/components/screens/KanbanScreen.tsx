@@ -82,7 +82,8 @@ export function KanbanScreen() {
             Funil de Vendas — {activeTenant.name}
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            {activeTenant.deals.length} negócios ativos · Total em funil:{' '}
+            {activeTenant.deals.length}{' '}
+            {activeTenant.deals.length === 1 ? 'negócio ativo' : 'negócios ativos'} · Total em funil:{' '}
             <span className="font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-200">
               {formatBRL(totalPipeline)}
             </span>

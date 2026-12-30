@@ -2,12 +2,24 @@ import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { emitToTenant } from '../lib/socket';
-import { authenticate } from '../middlewares/auth';
+import { authenticate, requireRoles } from '../middlewares/auth';
 import { whatsAppManager } from '../providers/whatsapp/WhatsAppManager';
+import {
+  assignConversationRoundRobin,
+  reassignConversations,
+} from '../services/queue-routing.service';
 import {
   serializeConversation,
   serializeMessage,
 } from '../services/serializer.service';
+
+const CONV_INCLUDE = {
+  assignedUser: { select: { id: true, name: true, role: true } },
+  messages: {
+    include: { pixCharge: true },
+    orderBy: { createdAt: 'asc' as const },
+  },
+} as const;
 
 const sendMessageSchema = z.object({
   content: z.string().min(1),
@@ -33,15 +45,14 @@ export async function conversationsRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (request, reply) => {
+      const isAgent = request.user!.role === 'AGENT';
       const conversations = await prisma.conversation.findMany({
-        where: { tenantId: request.tenantId },
-        orderBy: { lastMessageAt: 'desc' },
-        include: {
-          messages: {
-            include: { pixCharge: true },
-            orderBy: { createdAt: 'asc' },
-          },
+        where: {
+          tenantId: request.tenantId,
+          ...(isAgent ? { assignedUserId: request.user!.sub } : {}),
         },
+        orderBy: { lastMessageAt: 'desc' },
+        include: CONV_INCLUDE,
       });
 
       return reply.send({
@@ -76,12 +87,7 @@ export async function conversationsRoutes(app: FastifyInstance): Promise<void> {
 
       let conv = await prisma.conversation.findFirst({
         where: { tenantId: request.tenantId, contactId },
-        include: {
-          messages: {
-            include: { pixCharge: true },
-            orderBy: { createdAt: 'asc' },
-          },
-        },
+        include: CONV_INCLUDE,
       });
 
       if (!conv) {
@@ -89,6 +95,7 @@ export async function conversationsRoutes(app: FastifyInstance): Promise<void> {
           data: {
             tenantId: request.tenantId,
             contactId,
+            assignedUserId: request.user?.sub ?? null,
             status: 'OPEN',
             unreadCount: 0,
             channel: 'WhatsApp Oficial',
@@ -102,12 +109,7 @@ export async function conversationsRoutes(app: FastifyInstance): Promise<void> {
               },
             },
           },
-          include: {
-            messages: {
-              include: { pixCharge: true },
-              orderBy: { createdAt: 'asc' },
-            },
-          },
+          include: CONV_INCLUDE,
         });
       }
 
@@ -127,14 +129,14 @@ export async function conversationsRoutes(app: FastifyInstance): Promise<void> {
     async (request, reply) => {
       const { id } = request.params as { id: string };
 
+      const isAgent = request.user!.role === 'AGENT';
       const conv = await prisma.conversation.findFirst({
-        where: { id, tenantId: request.tenantId },
-        include: {
-          messages: {
-            include: { pixCharge: true },
-            orderBy: { createdAt: 'asc' },
-          },
+        where: {
+          id,
+          tenantId: request.tenantId,
+          ...(isAgent ? { assignedUserId: request.user!.sub } : {}),
         },
+        include: CONV_INCLUDE,
       });
 
       if (!conv) {
@@ -171,17 +173,23 @@ export async function conversationsRoutes(app: FastifyInstance): Promise<void> {
         return reply.status(400).send({ error: 'Mensagem inválida.' });
       }
 
+      const isAgent = request.user!.role === 'AGENT';
       const conv = await prisma.conversation.findFirst({
-        where: { id, tenantId: request.tenantId },
+        where: {
+          id,
+          tenantId: request.tenantId,
+          ...(isAgent ? { assignedUserId: request.user!.sub } : {}),
+        },
         include: { contact: true },
       });
 
       if (!conv) {
-        return reply.status(404).send({ error: 'Conversa não encontrada.' });
+        return reply.status(404).send({ error: 'Conversa não encontrada ou não atribuída a você.' });
       }
 
       const { content, mode } = parsed.data;
       const isNote = mode === 'internal_note';
+      const wasBotMode = conv.status === 'BOT';
       let externalId: string | undefined;
       let deliveredVia = 'internal-note';
 
@@ -201,6 +209,18 @@ export async function conversationsRoutes(app: FastifyInstance): Promise<void> {
         ? `${request.user?.name ?? 'Atendente'} (Nota Interna)`
         : `${request.user?.name ?? 'Você'} (Atendente)`;
 
+      if (!isNote && wasBotMode) {
+        await prisma.message.create({
+          data: {
+            tenantId: request.tenantId,
+            conversationId: conv.id,
+            senderType: 'INTERNAL_NOTE',
+            senderName: 'Controle de Atendimento',
+            content: `IA pausada automaticamente após intervenção humana de ${request.user?.name ?? 'atendente'}. Clique em "Devolver para IA" quando desejar retomar o atendimento automático.`,
+          },
+        });
+      }
+
       const message = await prisma.message.create({
         data: {
           tenantId: request.tenantId,
@@ -219,15 +239,10 @@ export async function conversationsRoutes(app: FastifyInstance): Promise<void> {
         data: {
           status: nextStatus,
           unreadCount: 0,
-          assignedUserId: request.user?.sub,
+          assignedUserId: conv.assignedUserId ?? request.user?.sub,
           lastMessageAt: new Date(),
         },
-        include: {
-          messages: {
-            include: { pixCharge: true },
-            orderBy: { createdAt: 'asc' },
-          },
-        },
+        include: CONV_INCLUDE,
       });
 
       const serializedMsg = serializeMessage(message);
@@ -306,12 +321,7 @@ export async function conversationsRoutes(app: FastifyInstance): Promise<void> {
 
       const updated = await prisma.conversation.findUniqueOrThrow({
         where: { id: conv.id },
-        include: {
-          messages: {
-            include: { pixCharge: true },
-            orderBy: { createdAt: 'asc' },
-          },
-        },
+        include: CONV_INCLUDE,
       });
 
       const serializedConv = serializeConversation(updated);
@@ -327,6 +337,81 @@ export async function conversationsRoutes(app: FastifyInstance): Promise<void> {
         aiActive: targetAiActive,
         conversation: serializedConv,
       });
+    }
+  );
+
+  // Transfer conversation to another attendant or Round Robin queue (Admin / Manager)
+  app.post(
+    '/api/conversations/:id/transfer',
+    {
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
+      schema: {
+        tags: ['Inbox & Chat'],
+        summary: 'Transfere atendimento para outro atendente ou para a fila Round Robin preservando histórico',
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const bodySchema = z.object({
+        targetUserId: z.string().uuid().nullable().optional(),
+        reason: z.string().max(240).optional(),
+      });
+      const parsed = bodySchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Dados de transferência inválidos.' });
+      }
+
+      const conv = await prisma.conversation.findFirst({
+        where: { id, tenantId: request.tenantId },
+      });
+      if (!conv) {
+        return reply.status(404).send({ error: 'Conversa não encontrada.' });
+      }
+
+      try {
+        if (!parsed.data.targetUserId) {
+          const rr = await assignConversationRoundRobin({
+            tenantId: request.tenantId,
+            conversationId: conv.id,
+            reason: parsed.data.reason || `Distribuição manual por ${request.user!.name}`,
+            actorUserId: request.user!.sub,
+            ipAddress: request.ip,
+          });
+          const refreshed = await prisma.conversation.findUniqueOrThrow({
+            where: { id: conv.id },
+            include: CONV_INCLUDE,
+          });
+          const serialized = serializeConversation(refreshed);
+          emitToTenant(request.tenantId, 'conversation:handoff', {
+            tenantId: request.tenantId,
+            conversationId: conv.id,
+            aiActive: false,
+            conversation: serialized,
+          });
+          return reply.send({ ok: true, ...rr, conversation: serialized });
+        }
+
+        const result = await reassignConversations({
+          tenantId: request.tenantId,
+          conversationIds: [conv.id],
+          targetUserId: parsed.data.targetUserId,
+          reason: parsed.data.reason,
+          actorUserId: request.user!.sub,
+          actorName: request.user!.name,
+          ipAddress: request.ip,
+        });
+        const refreshed = await prisma.conversation.findUniqueOrThrow({
+          where: { id: conv.id },
+          include: CONV_INCLUDE,
+        });
+        return reply.send({
+          ok: true,
+          ...result,
+          conversation: serializeConversation(refreshed),
+        });
+      } catch (err: any) {
+        return reply.status(400).send({ error: err?.message || 'Erro ao transferir conversa.' });
+      }
     }
   );
 

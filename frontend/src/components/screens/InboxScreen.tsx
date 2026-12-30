@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowRightLeft,
   Bot,
   Check,
   CheckCircle2,
@@ -19,19 +20,22 @@ import {
   Zap,
 } from 'lucide-react';
 import { useFoclient } from '../../context/FoclientContext';
+import { api } from '../../services/api';
 import { ChatModelSelector } from '../ChatModelSelector';
-import { CRM_STAGES, CrmStage } from '../../types/foclient';
+import { CRM_STAGES, CrmStage, TeamMember } from '../../types/foclient';
 import { filterConversations, formatBRL } from '../../utils/foclientLogic';
 
 const SUGGESTED_TAGS = ['VIP', 'Urgente', 'Pix', 'Alta Intenção', 'Retorno'];
 
 export function InboxScreen() {
   const {
+    user,
     activeTenant,
     selectedConversationId,
     setSelectedConversationId,
     sendMessage,
     toggleConversationAI,
+    transferConversation,
     deleteConversation,
     sendPixChargeInChat,
     confirmPixPayment,
@@ -39,10 +43,17 @@ export function InboxScreen() {
     toggleContactTag,
   } = useFoclient();
 
+  const isAdminOrManager =
+    user?.role === 'SUPER_ADMIN' || user?.role === 'TENANT_ADMIN' || user?.role === 'MANAGER';
+
   const [tab, setTab] = useState<'todos' | 'ia' | 'humano' | 'aguardando'>('todos');
+  const [assigneeFilter, setAssigneeFilter] = useState<string>('all'); // 'all' | 'unassigned' | userId
+  const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
+  const [transferring, setTransferring] = useState(false);
   const [search, setSearch] = useState('');
   const [composerText, setComposerText] = useState('');
   const [composerMode, setComposerMode] = useState<'client_reply' | 'internal_note'>('client_reply');
+  const [sendingMsg, setSendingMsg] = useState(false);
   const [quickRepliesOpen, setQuickRepliesOpen] = useState(false);
   const [pixModalOpen, setPixModalOpen] = useState(false);
   const [pixDesc, setPixDesc] = useState('');
@@ -53,10 +64,37 @@ export function InboxScreen() {
   const [mobilePanel, setMobilePanel] = useState<'list' | 'chat' | 'crm'>('chat');
   const [confirmDeleteConvId, setConfirmDeleteConvId] = useState<string | null>(null);
 
-  const filteredConversations = useMemo(
-    () => filterConversations(activeTenant.conversations, activeTenant.contacts, tab, search),
-    [activeTenant.conversations, activeTenant.contacts, tab, search]
-  );
+  useEffect(() => {
+    if (!isAdminOrManager) return;
+    api
+      .getTeamMembers()
+      .then((res) => setTeamMembers(res.members || []))
+      .catch(() => {});
+  }, [activeTenant.id, isAdminOrManager]);
+
+  const assigneeCounts = useMemo(() => {
+    const map = new Map<string, { name: string; count: number }>();
+    let unassigned = 0;
+    for (const c of activeTenant.conversations) {
+      if (c.assignedUserId) {
+        const cur = map.get(c.assignedUserId);
+        map.set(c.assignedUserId, {
+          name: c.assignedUserName || cur?.name || 'Atendente',
+          count: (cur?.count || 0) + 1,
+        });
+      } else {
+        unassigned += 1;
+      }
+    }
+    return { byUser: Array.from(map.entries()), unassigned };
+  }, [activeTenant.conversations]);
+
+  const filteredConversations = useMemo(() => {
+    const base = filterConversations(activeTenant.conversations, activeTenant.contacts, tab, search);
+    if (!isAdminOrManager || assigneeFilter === 'all') return base;
+    if (assigneeFilter === 'unassigned') return base.filter((c) => !c.assignedUserId);
+    return base.filter((c) => c.assignedUserId === assigneeFilter);
+  }, [activeTenant.conversations, activeTenant.contacts, tab, search, isAdminOrManager, assigneeFilter]);
 
   const activeConversation = useMemo(
     () =>
@@ -81,12 +119,20 @@ export function InboxScreen() {
     }
   }, [activeConversation?.id, activeConversation?.messages.length]);
 
-  const handleSend = (e: React.FormEvent) => {
+  const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeConversation || !composerText.trim()) return;
-    sendMessage(activeConversation.id, composerText, composerMode);
+    if (!activeConversation || !composerText.trim() || sendingMsg) return;
+    const textToSend = composerText;
+    setSendingMsg(true);
     setComposerText('');
     setQuickRepliesOpen(false);
+    try {
+      await sendMessage(activeConversation.id, textToSend, composerMode);
+    } catch {
+      setComposerText(textToSend);
+    } finally {
+      setSendingMsg(false);
+    }
   };
 
   const handleComposerChange = (val: string) => {
@@ -219,6 +265,53 @@ export function InboxScreen() {
                 </button>
               ))}
             </div>
+
+            {isAdminOrManager ? (
+              <div className="flex flex-wrap gap-1 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => setAssigneeFilter('all')}
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border transition-colors ${
+                    assigneeFilter === 'all'
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  Todos ({activeTenant.conversations.length})
+                </button>
+                {assigneeCounts.byUser.map(([uidKey, info]) => (
+                  <button
+                    key={uidKey}
+                    type="button"
+                    onClick={() => setAssigneeFilter(uidKey)}
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border transition-colors ${
+                      assigneeFilter === uidKey
+                        ? 'bg-indigo-600 text-white border-indigo-600'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {info.name.split(' ')[0]} ({info.count})
+                  </button>
+                ))}
+                {assigneeCounts.unassigned > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setAssigneeFilter('unassigned')}
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border transition-colors ${
+                      assigneeFilter === 'unassigned'
+                        ? 'bg-amber-600 text-white border-amber-600'
+                        : 'border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300'
+                    }`}
+                  >
+                    Fila ({assigneeCounts.unassigned})
+                  </button>
+                )}
+              </div>
+            ) : (
+              <p className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
+                Sua fila individual ({activeTenant.conversations.length} atribuídos)
+              </p>
+            )}
           </div>
 
           <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
@@ -281,6 +374,7 @@ export function InboxScreen() {
                             : conv.status === 'aguardando'
                               ? 'Aguardando'
                               : 'Humano'}
+                          {conv.assignedUserName ? ` · ${conv.assignedUserName.split(' ')[0]}` : ''}
                         </span>
                         {conv.unreadCount > 0 && (
                           <span className="px-1.5 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-mono font-bold tabular-nums">
@@ -323,6 +417,45 @@ export function InboxScreen() {
 
                 <div className="flex items-center gap-2 flex-wrap">
                   <ChatModelSelector />
+                  {isAdminOrManager && (
+                    <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 py-1 text-[11px]">
+                      <ArrowRightLeft className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                      <select
+                        disabled={transferring}
+                        value={activeConversation.assignedUserId || ''}
+                        onChange={async (e) => {
+                          const val = e.target.value;
+                          if (!val) return;
+                          setTransferring(true);
+                          try {
+                            await transferConversation(
+                              activeConversation.id,
+                              val === '__RR__' ? null : val,
+                              'Transferência manual pela Inbox'
+                            );
+                          } finally {
+                            setTransferring(false);
+                          }
+                        }}
+                        aria-label="Atribuir ou transferir atendente"
+                        className="bg-transparent text-slate-700 dark:text-slate-200 font-semibold focus:outline-none"
+                      >
+                        <option value="">
+                          {activeConversation.assignedUserName
+                            ? `Atendente: ${activeConversation.assignedUserName}`
+                            : 'Sem atendente (Fila)'}
+                        </option>
+                        <option value="__RR__">↻ Distribuir via Round Robin</option>
+                        {teamMembers
+                          .filter((m) => m.isActive)
+                          .map((m) => (
+                            <option key={m.id} value={m.id}>
+                              → {m.name} {m.isOnVacation ? '(Férias)' : ''}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  )}
                   <button
                     type="button"
                     onClick={() => toggleConversationAI(activeConversation.id)}
@@ -491,6 +624,22 @@ export function InboxScreen() {
 
               {/* Composer Area */}
               <div className="p-3.5 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 relative">
+                {!activeConversation.aiActive && (
+                  <div className="mb-2.5 px-3 py-2 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/90 dark:bg-amber-950/40 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-900 dark:text-amber-200">
+                    <span className="inline-flex items-center gap-1.5 font-medium">
+                      <UserCheck className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                      IA pausada durante intervenção humana — histórico unificado mantido.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => toggleConversationAI(activeConversation.id)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition-colors"
+                    >
+                      <Bot className="w-3 h-3" />
+                      Retomar IA
+                    </button>
+                  </div>
+                )}
                 {/* Quick Replies Popover */}
                 {quickRepliesOpen && (
                   <div className="absolute bottom-full left-3.5 right-3.5 mb-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-2 z-20">
@@ -603,15 +752,16 @@ export function InboxScreen() {
                   />
                   <button
                     type="submit"
+                    disabled={sendingMsg || !composerText.trim()}
                     aria-label="Enviar mensagem"
-                    className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg text-xs font-semibold text-white transition-colors shrink-0 ${
+                    className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg text-xs font-semibold text-white transition-colors shrink-0 disabled:opacity-50 ${
                       composerMode === 'internal_note'
                         ? 'bg-amber-600 hover:bg-amber-700'
                         : 'bg-indigo-600 hover:bg-indigo-700'
                     }`}
                   >
                     <Send className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Enviar</span>
+                    <span className="hidden sm:inline">{sendingMsg ? 'Enviando...' : 'Enviar'}</span>
                   </button>
                 </form>
               </div>

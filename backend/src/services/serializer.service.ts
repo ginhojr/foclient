@@ -131,6 +131,7 @@ export function serializeMessage(msg: Message & { pixCharge?: PixCharge | null }
 
 export function serializeConversation(
   conv: Conversation & {
+    assignedUser?: { id: string; name: string; role?: string } | null;
     messages: (Message & { pixCharge?: PixCharge | null })[];
   }
 ) {
@@ -144,6 +145,8 @@ export function serializeConversation(
   return {
     id: conv.id,
     contactId: conv.contactId,
+    assignedUserId: conv.assignedUserId ?? null,
+    assignedUserName: conv.assignedUser?.name ?? null,
     status: statusMap[conv.status],
     dbStatus: conv.status,
     unreadCount: conv.unreadCount,
@@ -215,6 +218,7 @@ export function serializeAIAgent(agent: AIAgent | null, tenantName: string) {
 export type FullTenantRecord = Tenant & {
   contacts: Contact[];
   conversations: (Conversation & {
+    assignedUser?: { id: string; name: string; role?: string } | null;
     messages: (Message & { pixCharge?: PixCharge | null })[];
   })[];
   deals: (Deal & { contact?: Contact | null })[];
@@ -245,6 +249,9 @@ export function serializeFullTenant(tenant: FullTenantRecord) {
     slug: tenant.slug,
     name: tenant.name,
     segment: tenant.segment,
+    businessNiche: tenant.businessNiche ?? null,
+    onboardingCompleted: tenant.onboardingCompleted,
+    onboardingStep: tenant.onboardingStep,
     whatsappNumber: connectedWa?.phoneNumber ?? tenant.whatsappNumber,
     whatsappStatus: connectedWa ? 'CONNECTED' : (tenant.whatsappInstances[0]?.status ?? 'DISCONNECTED'),
     status: mapTenantStatusToFrontend(tenant.status),
@@ -277,6 +284,11 @@ export function serializeFullTenant(tenant: FullTenantRecord) {
       aiInteractionsUsed: tenant.aiInteractionsUsed,
       aiInteractionsLimit: tenant.aiInteractionsLimit,
       renewalDate: tenant.renewalDate,
+      subscriptionStatus: tenant.subscriptionStatus || (tenant.status === 'TRIAL' ? 'TRIALING' : 'ACTIVE'),
+      trialEndsAt: tenant.trialEndsAt ? tenant.trialEndsAt.toISOString() : null,
+      cardBrand: tenant.cardBrand ?? null,
+      cardLast4: tenant.cardLast4 ?? null,
+      cancelledAt: tenant.cancelledAt ? tenant.cancelledAt.toISOString() : null,
     },
     invoices: tenant.billingInvoices.map((inv) => ({
       id: inv.id,

@@ -2,13 +2,23 @@ export type ScreenId =
   | 'dashboard'
   | 'inbox'
   | 'schedule'
+  | 'campaigns'
   | 'optics'
   | 'kanban'
   | 'contacts'
   | 'ai-studio'
   | 'channels'
   | 'billing'
+  | 'onboarding'
   | 'super-admin';
+
+export type BusinessNiche =
+  | 'ODONTOLOGIA'
+  | 'ESTETICA'
+  | 'OTICA'
+  | 'MECANICA'
+  | 'IMOBILIARIA'
+  | 'OUTROS';
 
 export type AppointmentStatus =
   | 'SCHEDULED'
@@ -54,22 +64,54 @@ export interface ScheduleConfig {
   aiProactiveReturnReminder?: boolean;
 }
 
+export interface UnitHoliday {
+  id?: string;
+  date: string; // YYYY-MM-DD
+  name: string;
+  isOpen: boolean;
+  open?: string;
+  close?: string;
+  breakStart?: string;
+  breakEnd?: string;
+}
+
 export interface ScheduleUnit {
   id: string;
   name: string;
   address: string;
+  cep?: string;
+  street?: string;
+  number?: string;
+  complement?: string;
+  neighborhood?: string;
+  city?: string;
+  state?: string;
   phone: string;
+  businessHours?: Record<string, DayHoursConfig> | null;
+  holidays?: UnitHoliday[] | null;
   isActive: boolean;
+}
+
+export interface ProfessionalUnitSchedule {
+  id?: string;
+  unitId: string;
+  workingHours: Record<string, DayHoursConfig>;
+  isActive?: boolean;
+  unit?: ScheduleUnit | null;
 }
 
 export interface ScheduleProfessional {
   id: string;
   unitId: string | null;
+  userId?: string | null;
   name: string;
   specialty: string;
   email: string;
   phone: string;
   color: string;
+  serviceIds?: string[];
+  workingHours?: Record<string, DayHoursConfig> | null;
+  unitSchedules?: ProfessionalUnitSchedule[];
   maxConcurrent: number;
   isActive: boolean;
 }
@@ -77,10 +119,12 @@ export interface ScheduleProfessional {
 export interface ScheduleServiceItem {
   id: string;
   name: string;
+  category?: string;
   description: string;
   durationMinutes: number;
   bufferMinutes: number;
   price: number;
+  requiresInPersonQuote?: boolean;
   color: string;
   isActive: boolean;
 }
@@ -120,6 +164,13 @@ export interface AppointmentRecord {
   notes: string;
   internalNotes: string;
   createdByType: 'OWNER' | 'STAFF' | 'AI' | 'SYSTEM';
+  requiresInPersonQuote?: boolean;
+  servicePrice?: number;
+  protocolId?: string | null;
+  protocolCode?: string | null;
+  protocolQuoteStatus?: 'PENDING' | 'APPROVED' | 'REJECTED' | null;
+  protocolNegotiatedAmount?: number;
+  protocolAmountReceived?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -180,12 +231,79 @@ export interface AuthUser {
   role: 'SUPER_ADMIN' | 'TENANT_ADMIN' | 'MANAGER' | 'AGENT';
   tenantId: string;
   tenantName: string;
+  isAvailableForQueue?: boolean;
+  isOnVacation?: boolean;
+  permissions?: Record<string, boolean>;
+}
+
+export interface TeamMember {
+  id: string;
+  name: string;
+  email: string;
+  role: 'SUPER_ADMIN' | 'TENANT_ADMIN' | 'MANAGER' | 'AGENT';
+  isActive: boolean;
+  emailVerified?: boolean;
+  isAvailableForQueue: boolean;
+  isOnVacation: boolean;
+  vacationNote: string;
+  permissions: Record<string, boolean>;
+  invitePending: boolean;
+  activeConversationsCount: number;
+  professionalId: string | null;
+  professionalName: string | null;
+  professionalSpecialty: string | null;
+  createdAt: string;
+}
+
+export interface ServiceProtocol {
+  id: string;
+  tenantId: string;
+  code: string;
+  contactId: string;
+  contactName: string;
+  contactPhone: string;
+  conversationId: string | null;
+  appointmentId: string | null;
+  appointmentStartAt: string | null;
+  appointmentStatus: string | null;
+  unitName: string | null;
+  serviceId: string | null;
+  serviceName: string;
+  professionalId: string | null;
+  professionalName: string | null;
+  assignedUserId: string | null;
+  assignedUserName: string | null;
+  isInPersonQuote: boolean;
+  quoteStatus: 'PENDING' | 'APPROVED' | 'REJECTED';
+  quotedAmount: number;
+  negotiatedAmount: number;
+  saleStatus: 'OPEN' | 'SOLD' | 'LOST';
+  amountReceived: number;
+  pendingAmount: number;
+  paymentMethod: string;
+  paidAt: string | null;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ServiceFinancialSummary {
+  totalProtocols: number;
+  totalQuoted: number;
+  totalSold: number;
+  totalReceived: number;
+  pendingToReceive: number;
+  pendingQuotesCount: number;
+  approvedQuotesCount: number;
+  rejectedQuotesCount: number;
+  inPersonQuotesCount: number;
 }
 
 export interface WhatsAppLiveStatus {
   provider: 'BAILEYS' | 'OPENWA' | 'META_CLOUD_API';
   engineName: string;
   status: 'DISCONNECTED' | 'CONNECTING' | 'QR_READY' | 'CONNECTED';
+  statusDetail?: string | null;
   qrCode: string | null;
   phoneNumber: string | null;
   lastConnectedAt?: string | null;
@@ -234,6 +352,8 @@ export interface ChatMessage {
 export interface Conversation {
   id: string;
   contactId: string;
+  assignedUserId?: string | null;
+  assignedUserName?: string | null;
   status: ConversationStatus;
   unreadCount: number;
   channel: 'WhatsApp Oficial';
@@ -307,6 +427,11 @@ export interface TenantPlanUsage {
   aiInteractionsUsed: number;
   aiInteractionsLimit: number;
   renewalDate: string;
+  subscriptionStatus?: 'TRIALING' | 'ACTIVE' | 'CANCELLED' | 'PAST_DUE' | string;
+  trialEndsAt?: string | null;
+  cardBrand?: string | null;
+  cardLast4?: string | null;
+  cancelledAt?: string | null;
 }
 
 export interface BillingInvoice {
@@ -340,6 +465,9 @@ export interface TenantData {
   id: string;
   name: string;
   segment: string;
+  businessNiche?: BusinessNiche | null;
+  onboardingCompleted?: boolean;
+  onboardingStep?: number;
   whatsappNumber: string;
   status: TenantStatus;
   mrr: number;

@@ -86,7 +86,7 @@ export async function aiAgentsRoutes(app: FastifyInstance): Promise<void> {
   app.put(
     '/api/ai-agents',
     {
-      preHandler: [authenticate],
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
       schema: {
         tags: ['Agentes de IA'],
         summary: 'Salva configurações de persona, tom de voz, habilidades e base RAG no Neon',
@@ -153,7 +153,7 @@ export async function aiAgentsRoutes(app: FastifyInstance): Promise<void> {
   app.post(
     '/api/ai-agents/knowledge',
     {
-      preHandler: [authenticate],
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
       schema: {
         tags: ['Agentes de IA'],
         summary: 'Adiciona documento PDF ou URL à base de conhecimento RAG do agente',

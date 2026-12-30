@@ -21,6 +21,9 @@
    - Apenas `SUPER_ADMIN` pode alternar tenant via header `x-tenant-id`.
    - Nunca comite segredos, arquivos `.env` ou pastas de sessão WhatsApp (`.wa_sessions`).
    - Para qualquer mudança em `backend/prisma/schema.prisma`, lembre-se de rodar (no WSL) `npx prisma generate` e `npm run prisma:push` (ou migration) antes dos testes.
+5. **Fluxo de Branches & Proteção de Produção (GitHub):**
+   - **Nunca dê `git push` direto na `deploy/production`** (ela possui `autoDeploy: true` no Render e publica imediatamente em produção).
+   - Trabalhe sempre em branch curta (`feat/...`, `fix/...`), integre em **`main` (homologação)** para validar e só promova para `deploy/production` via **Pull Request** com o CI (`.github/workflows/ci.yml`) verde.
 
 ---
 
@@ -29,12 +32,11 @@
 O **FOCLIENT** é um **SaaS Multi-tenant de Atendimento Omnichannel, CRM e Automação Comercial com IA**, projetado para clínicas, óticas, imobiliárias, oficinas, salões e operações B2B/B2C.
 
 ### Pilares Funcionais
-- **WhatsApp Real Multi-Device:** Adapter desacoplado (`IWhatsAppProvider`) com implementação padrão em `@whiskeysockets/baileys` (WebSocket nativo sem Chrome/Puppeteer, ~15 MB/sessão, QR Code em tempo real via Socket.io) e stub pronto para **Meta Cloud API** (`MetaCloudAPIProvider`).
-- **Inbox Omnichannel em Tempo Real:** Chat unificado (Bot IA + Atendentes Humanos + Notas Internas), handoff automático ou manual, exclusão de conversas, avaliação de respostas da IA (`GOOD`/`BAD`) e envio de cobranças Pix dentro do chat.
-- **Agentes de IA Humanizados + RAG + Multi-LLM:** Motor híbrido combinando memória conversacional estruturada (`conversations.ai_context`), regras determinísticas para agenda/catálogo/convênios, skills modulares por segmento, transcrição de áudio e roteamento Multi-LLM (**Google Gemini** + **OpenRouter** com fallback automático e telemetria de uso).
-- **Agenda Inteligente Compartilhada:** Gestão de unidades, profissionais, serviços, bloqueios, horários de funcionamento, reservas pela IA ou painel, auditoria completa, lembretes automáticos/manuais via WhatsApp (em minutos/horas/dias) e **Fila de Encaixes (Waitlist)** com recuperação automática de vagas canceladas.
-- **Módulo de Óticas (Fase 2):** Cadastro de fornecedores, esteira de pedidos ópticos (`OpticalOrder`) e central de aprovação humana antes do disparo de pedidos via WhatsApp ao fornecedor (`SupplierOrderApproval`).
-- **CRM Kanban, Contatos (LGPD) & Cobrança Pix:** Funil de negócios (`Deal`), gestão de contatos com consentimento/opt-out/anonimização/exportação LGPD, geração e confirmação de Pix e faturamento SaaS por planos (`STARTER`, `GROWTH`, `SCALE`).
+- **WhatsApp Real Multi-Device:** Adapter desacoplado (`IWhatsAppProvider`) com `@whiskeysockets/baileys` (WebSocket nativo sem Chrome/Puppeteer, sessões AES-256-GCM no Neon, `SIGTERM` graceful shutdown, auto-recuperação de QR Code e QR via Socket.io + polling) e **Meta Cloud API** (`MetaCloudAPIProvider`).
+- **Inbox Omnichannel:** Chat unificado (IA + Humanos + Notas Internas), handoff Round Robin, exclusão de conversas, avaliação da IA (`GOOD`/`BAD`) e cobranças Pix no chat.
+- **Agentes de IA Humanizados + RAG + Multi-LLM:** Memória estruturada (`conversations.ai_context`), regras determinísticas (agenda/catálogo/convênios), skills por segmento, transcrição de áudio e Multi-LLM (**Gemini** + **OpenRouter** + **CoArena**) com fallback e telemetria.
+- **Agenda Inteligente & Óticas:** Unidades (CEP/feriados), profissionais multi-unidade, bloqueios, lembretes WhatsApp, **Fila de Encaixes (Waitlist)**, fornecedores e aprovação humana (`OpticalOrder`/`SupplierOrderApproval`).
+- **CRM, Protocolos, Campanhas & Pix:** Funil (`Deal`), contatos (LGPD/opt-in), `ServiceProtocol`, campanhas/automações (WhatsApp + E-mail), cobrança Pix e planos SaaS (`STARTER`, `GROWTH`, `SCALE`) com 30 dias grátis.
 
 ---
 
@@ -141,7 +143,7 @@ foclient/
 │       │   ├── optical.service.ts                # Fornecedores, pedidos ópticos e aprovações WhatsApp
 │       │   ├── pix.service.ts                    # Geração e conciliação de cobranças Pix
 │       │   └── serializer.service.ts             # Serialização consistente para o front-end
-│       └── skills/                  # FOCLI_SKILL.md, AGENDAMENTO.md, CLINICA.md, OPTICA.md
+│       └── skills/                  # 8 skills v2.1.0: FOCLI_SKILL, AGENDAMENTO, CLINICA, OPTICA, MECANICA, ESTETICA, IMOBILIARIA, SERVICOS
 └── frontend/
     └── src/
         ├── App.tsx                  # Roteador por activeScreen + AuthenticatedAppGate
@@ -160,12 +162,12 @@ foclient/
 
 Todos os modelos de negócio possuem `tenantId` indexado com `onDelete: Cascade`:
 
-- **Core & Acesso:** `Tenant`, `User` (`Role`: `SUPER_ADMIN | TENANT_ADMIN | MANAGER | AGENT`), `AuditLog`.
-- **WhatsApp & Inbox:** `WhatsAppInstance` (`BAILEYS | OPENWA | META_CLOUD_API`), `Contact` (com `phoneNormalized`, `stage`, `lgpdConsent`, `lgpdStatus`), `Conversation` (`BOT | OPEN | PENDING | CLOSED`, `aiSummary`, `aiContext` JSON), `Message` (`CONTACT | AGENT | AI | INTERNAL_NOTE`, `aiRating`, `aiFeedbackNote`).
-- **CRM & Financeiro:** `Deal` (`novo_lead | qualificado_ia | proposta_enviada | aguardando_pagamento | ganho`), `PixCharge` (`PENDING | PAID | EXPIRED`), `BillingInvoice`.
-- **IA, RAG & Telemetria:** `AIAgent` (prompt, tom, `knowledgeDocuments` JSON, `businessProfile` JSON, `llmProvider`, `llmModel`, fallback, chaves criptografadas, `skillVersion`), `AIUnansweredQuestion` (fila de enriquecimento `PENDING | APPROVED | IGNORED`), `HealthInsurance` (convênios aceitos/cobertura/restrições), `LLMUsageLog`.
-- **Agenda Inteligente:** `ScheduleConfig` (`businessHours`, `reminderHoursBefore`, `reminderMinutesBefore`, flags de permissão IA e WhatsApp), `Unit`, `Professional`, `ScheduleService`, `ScheduleBlock`, `Appointment` (`SCHEDULED | CONFIRMED | IN_PROGRESS | COMPLETED | CANCELLED | NO_SHOW`, soft delete via `deletedAt`), `AppointmentAudit`, `AppointmentNotification` (`CONFIRMATION | REMINDER | RESCHEDULE | CANCELLATION | UPDATE`, `reminderOffsetHours`, `reminderOffsetMinutes`, `dedupeKey`).
-- **Fila de Encaixes & Óticas (Fase 2):** `WaitlistEntry`, `WaitlistOffer`, `Supplier`, `OpticalOrder` (com `stageHistory`), `SupplierOrderApproval` (`PENDING | APPROVED_SENT | FAILED_SEND | REJECTED`).
+- **Core & Acesso:** `Tenant` (nicho, onboarding, trial 30d, cartão tokenizado, `roundRobinCursor`), `User` (`Role`, `emailVerified`, `isAvailableForQueue`, `isOnVacation`, `permissions`, convite seguro), `AuditLog`.
+- **WhatsApp & Inbox:** `WhatsAppInstance`, `WhatsAppAuthKey` (AES-256-GCM), `Contact` (LGPD), `Conversation` (`assignedUserId`, `aiContext` JSON), `Message` (`aiRating`).
+- **CRM, Protocolos & Financeiro:** `Deal`, `ServiceProtocol` (protocolo único `PROT-YYYY-NNNN` vinculando cliente/serviço/agendamento/profissional, orçamento presencial vs. venda vs. recebido), `PixCharge`, `BillingInvoice`.
+- **IA, RAG & Telemetria:** `AIAgent`, `AIUnansweredQuestion`, `HealthInsurance`, `LLMUsageLog`.
+- **Agenda & Fila de Encaixes:** `ScheduleConfig`, `Unit` (CEP estruturado, `businessHours`, `holidays` JSON), `Professional` (`userId` opcional), `ProfessionalUnitSchedule`, `ScheduleService` (`requiresInPersonQuote`), `ScheduleBlock`, `Appointment`, `AppointmentAudit`, `AppointmentNotification`, `WaitlistEntry`, `WaitlistOffer`.
+- **Óticas & Campanhas:** `Supplier`, `OpticalOrder`, `SupplierOrderApproval`, `Campaign`, `AutomationFlow/Run/RunLog`, `MediaTemplateAsset`, `AIPolicyConfig`, `BenefitCoupon`, `ReferralProgramEvent`, `AgentTask`.
 
 ---
 
@@ -174,16 +176,20 @@ Todos os modelos de negócio possuem `tenantId` indexado com `onDelete: Cascade`
 Documentação interativa completa em `http://localhost:3333/docs` (Swagger/OpenAPI).
 
 ### Principais Grupos de Endpoints (`/api/...`)
-- **System:** `GET /api/health`
-- **Auth & Tenants (`auth.routes.ts`):** `POST /api/auth/login`, `/register`, `/refresh`, `GET /api/auth/me`, `GET /api/tenants`, `POST /api/tenants/switch`
+- **System:** `GET /api/live` (zero-DB liveness para Render), `GET /api/health` (leve; `?db=1` checa Neon em 4s)
+- **Auth & Tenants (`auth.routes.ts`):** `POST /api/auth/login`, `/register` (30 dias grátis + código 6 dígitos), `/verify-email`, `/resend-verification`, `/accept-invite`, `/refresh`, `GET /api/auth/me`, `GET /api/tenants`, `POST /api/tenants/switch`
+- **Configurações da Empresa & CEP (`onboarding.routes.ts`):** `GET /api/utils/cep/:cep`, `GET /api/onboarding/catalog`, `GET /api/onboarding/state`, `PUT /api/onboarding/draft`, `POST /api/onboarding/complete`
+- **Equipe, Permissões & Fila (`team.routes.ts`):** `GET|POST /api/team/members`, `PUT /api/team/members/:id`, `POST /api/team/members/:id/invite`, `PATCH /api/team/me/availability`, `POST /api/team/members/:id/reassign`
+- **Protocolos & Financeiro de Serviços (`protocols.routes.ts`):** `GET|POST /api/protocols`, `PUT /api/protocols/:id`, `GET /api/protocols/financial-summary`
 - **Dashboard (`dashboard.routes.ts`):** `GET /api/dashboard/metrics`
-- **Conversas (`conversations.routes.ts`):** `GET /api/conversations`, `POST /open`, `GET|POST /:id/messages`, `POST /:id/handoff`, `PATCH /:id/messages/:messageId/feedback`, `DELETE /:id`
-- **WhatsApp (`whatsapp.routes.ts`):** `GET /api/whatsapp/status`, `POST /connect`, `/disconnect`, `/send`, `PATCH /provider`
-- **CRM & Contatos (`deals.routes.ts`, `contacts.routes.ts`):** CRUD de `/api/deals` + `PATCH /:id/stage`; CRUD de `/api/contacts` + `/import`, `/:id/anonymize`, `/export`
+- **Conversas (`conversations.routes.ts`):** `GET /api/conversations` (filtrado para `AGENT`), `POST /open`, `GET|POST /:id/messages`, `POST /:id/handoff`, `POST /:id/transfer`, `PATCH /:id/messages/:messageId/feedback`, `DELETE /:id`
+- **WhatsApp (`whatsapp.routes.ts`):** `GET /api/whatsapp/status`, `POST /connect` (Admin/Manager), `/disconnect` (Admin/Manager), `/send`, `PATCH /provider` (Admin/Manager)
+- **CRM & Contatos (`deals.routes.ts`, `contacts.routes.ts`):** CRUD `/api/deals` + `PATCH /:id/stage` (escopo `AGENT` + gatilhos de automação); CRUD `/api/contacts` (anti-duplicidade 409, `marketingOptIn`, escopo `AGENT`) + `/import`, `/:id/anonymize`, `/export`
+- **Campanhas & Automações (`campaigns.routes.ts`):** `/overview`, `/templates`, CRUD `/api/campaigns`, `/:id/status`, `/simulate`, `/audience-preview`, `/:id/execute` (WhatsApp + E-mail controlado + anti-duplicidade), `/:id/runs/:runId/retry`, `/runs`, `/assets`, `/ai-policy`, `/referrals`, `/coupons`
 - **Agentes de IA & LLM (`ai-agents.routes.ts`):** `GET|PUT /api/ai-agents`, `/knowledge`, `/simulate`, `/enrichment` (`approve`/`ignore`), CRUD `/insurances`, `GET /llm/models`, `PUT /llm/config`, `GET /llm/usage`, `GET|PUT /skills`
 - **Agenda & Fila de Encaixes (`schedule.routes.ts`):** `/bootstrap`, `/availability`, CRUD `/appointments` (`reschedule`, `status`, `cancel`, `send-reminder`), `/audit`, `/notifications` (`/process`), `GET|PUT /config`, CRUD `/units`, `/professionals`, `/services`, `/blocks` (`preview`, `notify-affected`), CRUD `/waitlist` + `/waitlist/metrics`
 - **Óticas (`optical.routes.ts`):** `/overview`, CRUD `/suppliers`, CRUD `/orders` (`/:id/stage`), `/approvals` (`approve`/`reject`)
-- **Billing & Pix (`billing.routes.ts`):** `GET|PATCH /api/billing/subscription`, `POST /api/pix/generate`, `POST /api/pix/webhook`
+- **Billing & Pix (`billing.routes.ts`):** `GET /api/public/plans` (público), `GET|PATCH /api/billing/subscription`, `POST /api/billing/subscription/payment-method`, `POST /api/billing/subscription/cancel-trial`, `POST /api/pix/generate`, `POST /api/pix/webhook`
 
 ### Eventos Socket.io (salas `tenant:<tenantId>`)
 - Cliente → Servidor: `tenant:join` (troca de sala para `SUPER_ADMIN`).
@@ -193,46 +199,26 @@ Documentação interativa completa em `http://localhost:3333/docs` (Swagger/Open
 
 ## 8. Arquitetura do Motor de IA & WhatsApp
 
-1. **Batching de Mensagens no WhatsApp (`BaileysProvider.ts`):** agrupa mensagens consecutivas do mesmo contato por janela de **3,5s** antes de acionar a IA, evitando múltiplas respostas fragmentadas. Suporta endereçamento `@lid` quando o identificador possui `>= 14` dígitos sem prefixo `55`.
-2. **Humanização & Anti-Alucinação (`.agents/skills/focli-humanized-attendant/SKILL.md` + `backend/src/skills/*.md`):**
-   - Apresentação única na abertura; zero eco robótico; respostas proporcionais; zero vazamento de `systemPrompt`.
-   - Toda consulta de serviços, preços, unidades, profissionais, convênios e slots vem do banco filtrado por `tenantId`.
-   - Operações críticas de agendamento são executadas de forma determinística em `schedule-ai-tools.service.ts` — a IA nunca confirma reserva sem persistência real.
-3. **Memória Estruturada (`conversation-context.service.ts`):** persiste `introduced`, `stage`, `awaiting`, `previousAwaiting`, `handoffHasResumeOption`, `pendingService*`, `pendingDate`, `pendingTime`, `presentedOptions`, `askedQuestions` e `lastReplies` em `conversations.ai_context`.
-4. **Roteamento Multi-LLM (`llm-provider.service.ts`):** suporta **Gemini** (incluindo Gemini 3.1 Flash-Lite), **OpenRouter** (catálogo 30 min) e **CoArena** (`ergo-1-0`, API OpenAI-compatible) com fallback configurável por tenant e `LLMUsageLog`. Sem chave externa, usa o motor RAG embutido.
-5. **Cron de Lembretes (`schedule-notifications.service.ts`):** roda a cada 60s verificando `AppointmentNotification` pendentes (respeitando opt-in LGPD e deduplicação por `dedupeKey`).
+1. **WhatsApp Resiliente & Batching (`BaileysProvider.ts`, `server.ts`):**
+   - `SIGTERM`/`SIGINT` fecha sockets Baileys graciosamente sem revogar credenciais no Neon; em produção, `restorePersistedSessions` aguarda `12s` (`WA_AUTORECONNECT_DELAY_MS`) e trata `440 connectionReplaced` com backoff escalonado para evitar colisões em rolling deploys do Render.
+   - `GET /api/whatsapp/status` não entra em loop infinito após falha de auto-restore (`autoRestoreFailed`); `POST /api/whatsapp/connect` aceita `{ fresh?: boolean }` e faz auto-recuperação (limpa credenciais expiradas e gera novo QR Code) se o handshake travar por `8,5s`.
+   - Batching de **3,5s** para mensagens consecutivas; suporte a JID `@lid` (`>= 14` dígitos sem `55`).
+2. **Humanização, Multi-Nicho & Anti-Alucinação (`backend/src/skills/*.md` v2.1.0 + `ai.service.ts` + `schedule-ai-tools.service.ts`):** apresentação única, formatação WhatsApp (`*negrito*`), zero vazamento de `systemPrompt`, filtro por `tenantId`, checagem profissional×unidade/serviço, auto-captura de lacunas em `AIUnansweredQuestion`, agenda determinística em lote (`findNextAvailableDates` em 2 roundtrips + suporte a `periodFilter` e faixas naturais como *"1ª semana de janeiro"* / *"mais pra frente"*), resolução inteligente de 2 mensagens seguidas com autocorreção + memória de lista anterior (`previousPresentedOptions`: *"lista de cima"* vs. *"de baixo"*), e pré-cadastro obrigatório antes de confirmar (captura/confirmação de nome ou apelido no WhatsApp + marca/modelo/ano sem placa + relato do problema em oficinas mecânicas).
+3. **Memória (`conversation-context.service.ts`):** persiste `introduced`, `stage`, `awaiting` (incl. `collect_client_profile`), `pendingService*`, `pendingDate/Time`, `presentedOptions`, `previousPresentedOptions`, `confirmedClientName`, `vehicleInfo`, `problemDescription` e `lastReplies` em `conversations.ai_context`.
+4. **Multi-LLM Resiliente (`llm-provider.service.ts`):** **Gemini**, **OpenRouter** e **CoArena** com cascata automática, circuit breaker (5min 503 / 90s 429), hard timeouts (`10s`/`14s`/`12s`) e `LLMUsageLog`; sem chave externa, usa motor 0-token multi-nicho.
+5. **Schedulers Adaptativos (`schedule-notifications.service.ts`, `automation-engine.service.ts`):** polling adaptativo (15 min ocioso em produção + `nudge*` imediato quando há lembrete/campanha próxima + backoff 15 min em queda de DB) para permitir *auto-suspend* do Neon e economizar Compute Hours; handler global Fastify retorna HTTP `503` em falha de DB e `frontend/src/services/api.ts` usa `fetchWithTimeout` (20s/45s).
 
 ---
 
 ## 9. Convenções de Código e Testes
 
-- **Validação de entrada:** sempre usar **Zod** nas rotas Fastify.
-- **Erros & Auditoria:** registrar ações críticas em `AuditLog` e `AppointmentAudit`; manter respostas de erro padronizadas em PT-BR.
-- **Segredos no Banco:** criptografar chaves de API/sessões via `backend/src/lib/crypto.ts` (AES-256-GCM).
-- **Front-end:** centralizar chamadas HTTP em `frontend/src/services/api.ts`, tipagem em `frontend/src/types/foclient.ts` e estado reativo/WebSocket em `frontend/src/context/FoclientContext.tsx`.
+- **Zod** em todas as rotas Fastify; auditoria em `AuditLog`/`AppointmentAudit`; mensagens em PT-BR; segredos AES-256-GCM (`backend/src/lib/crypto.ts`).
+- **Front-end:** HTTP em `frontend/src/services/api.ts`, contratos em `frontend/src/types/foclient.ts`, estado/Socket.io em `frontend/src/context/FoclientContext.tsx`.
 
 ---
 
 ## 10. Estado Atual e Changelog Recente
 
-- **Fase 2 consolidada (`f564498`, `b306e27`):** fila de encaixes (`Waitlist`), módulo de fornecedores/pedidos com aprovação humana WhatsApp, Multi-LLM (Gemini + OpenRouter + seletor no chat), skills modulares, transcrição de áudio, exclusão de conversas, lembrete manual, batching de 3,5s no WhatsApp e Gemini 3.1 Flash-Lite.
-- **Agenda & IA (2026-12-04 / 2026-12-05):**
-  - Matching de convênios e serviços por score, desambiguação de opção numérica vs. dia do mês (`resolvePresentedSlotOption`), checagem real de disponibilidade por data, listagem/cancelamento natural de agendamentos e lembretes em minutos (`reminderMinutesBefore`).
-  - Correção de JID `@lid` no `BaileysProvider.ts` (14+ dígitos fora do DDI `55`) e confirmação visual de presença na Agenda (`ScheduleScreen.tsx` + `handleReminderConfirmationReply`).
-  - Auditoria da conversa real de agendamento (`ai.service.ts` + `schedule-ai-tools.service.ts`): pergunta obrigatória de serviço antes de oferecer horários, redirecionamento transparente para *Consulta / Avaliação Clínica Geral* (triagem) em pedidos vagos/dor, bloqueio de match acidental por palavras genéricas na descrição (`"clínica"`), validação de profissional inexistente ou incompatível, reagendamento em frases combinadas (*"desmarcar... marcar..."*), tratamento determinístico de áudio sem transcrição antes do LLM, lista de profissionais no prompt do LLM e handoff real (`triggeredHandoff: true`) para `"falar com o mano"` ou transferência prometida pelo LLM.
-  - **Central de Ações da IA na Agenda (`ScheduleScreen.tsx` + `ScheduleConfig`):** aba `Ações da IA` com toggles proativos (`aiProactive*`) e disparos WhatsApp (`FEEDBACK`, `NO_SHOW_RECOVERY`).
-- **Multi-LLM CoArena, Triagem & Menu Fornecedores (2026-12-07):**
-  - Provedor **CoArena** (`COARENA` / `ergo-1-0`, `COARENA_API_KEY`, `COARENA_BASE_URL`, `encryptedCoArenaKey` AES-256) adicionado sem remover Gemini/OpenRouter (`llm-provider.service.ts`, `ai-agents.routes.ts`, `ChatModelSelector.tsx`, `AIPhase2Panels.tsx`) com `max_tokens: 2048` para modelos de raciocínio.
-  - `isScheduleIntentMessage` (`schedule-ai-tools.service.ts`) ampliado para capturar pedidos de triagem/dor/consulta inicial; menu lateral e tela padronizados para **Fornecedores** com ícone `Truck` (`AppShell.tsx`, `OpticsScreen.tsx`).
-- **Agenda & Fila de Encaixes (2026-12-11):**
-  - Preservação e validação do profissional escolhido (`pendingProfessionalId` + word boundaries em `schedule-ai-tools.service.ts` e `ai.service.ts`, sem troca silenciosa entre médicos e com opção numerada de troca explícita); estado dedicado `confirm_waitlist` em `conversation-context.service.ts` com opções numeradas (`1` fila de encaixe / `2` outros horários ou outra data) para que responder `1` ou `Sim` cadastre direto na fila; e helper `registerWaitlistFromContext()` em `ai.service.ts` preservando o serviço e profissional reais sem cair no fallback `services[0]`.
-- **Lembretes 24h/2h & Encaixe Inteligente (2026-12-15):**
-  - Lembretes diferenciados em `schedule-notifications.service.ts` + `waitlist.service.ts`: disparo **24h antes** (`> 6h`) mantém 3 opções (`1` confirmar, `2` cancelar, `3` reagendar); disparo **2h antes** (`<= 6h`) envia aviso informativo com 2 opções (`1` cancelar, `2` reagendar) e mapeamento seguro no `handleReminderConfirmationReply`.
-  - Fila de encaixes inteligente (`WaitlistEntry.notifyUntilTime`, `waitlist.service.ts`, `ai.service.ts`, `conversation-context.service.ts`, `WaitlistPanel.tsx`): pergunta guiada (`select_waitlist_notify_limit`) para horário limite de aviso do cliente, filtragem em 2 camadas (ordem de chegada + pula quem já passou do limite), bloqueio noturno (22h–07h), validade da oferta de **1 hora** e cron `processExpiredWaitlistOffers()` (60s) repassando automaticamente vagas expiradas ao próximo elegível.
-- **Auditoria Agendamento, Troca de Unidade & Confirmação de Lembrete (2026-12-16):**
-  - `ai.service.ts`: parser `parseOptionNumber` reconhece opções numéricas por extenso vindas de áudio transcrito (ex.: *"opção cinco"*); prioridade de resposta a lembretes/ofertas de encaixe após pausa ou estado `confirm_handoff`.
-  - `waitlist.service.ts`: `handleReminderConfirmationReply` corrigido para filtrar e ordenar por `sentAt` (em vez de `createdAt`), garantindo confirmação (`1`), cancelamento (`2`) e reagendamento (`3`) mesmo em agendamentos criados dias antes.
-  - `schedule-ai-tools.service.ts`: validação obrigatória de horário específico sempre que `dateStr && timeStr` são informados (com feedback explícito quando o horário pedido está indisponível), suporte a *"outra unidade"* trocando de unidade e profissional compatível preservando data/horário (e avisando claramente se o serviço não existe ou também não há vaga na outra unidade), e alinhamento estrito entre profissional e sua unidade real.
-- **Lembretes Múltiplos, Mensagem Citada & Prioridade de Estados (2026-12-17):**
-  - `schema.prisma` + `schedule-notifications.service.ts` + `BaileysProvider.ts`: campo `externalMessageId` em `AppointmentNotification` e extração de `quotedMessageId` (`contextInfo.stanzaId`) no WhatsApp para identificar exatamente qual lembrete o cliente respondeu ao citar a mensagem.
-  - `waitlist.service.ts` + `ai.service.ts` + `conversation-context.service.ts`: lembretes/ofertas de encaixe enviados após a última interação da IA (ou respondidos via citação) agora têm prioridade **antes** de menus antigos (`confirm_waitlist`, `confirm_handoff`, `select_service`); quando há 2+ lembretes ativos sem citação, a IA entra em `select_reminder_disambiguation` listando as opções numeradas (incluindo *"Confirmar presença em todos"*).
+- **Fase 2 & Produção (2026-12-04 a 12-26):** `Waitlist` inteligente (`notifyUntilTime`, bloqueio noturno 22h–07h, expiração 1h), lembretes 24h/2h com citação (`quotedMessageId`/`externalMessageId`) e troca de unidade, Óticas, Multi-LLM (Gemini/OpenRouter/CoArena), skills `v2.1.0`, áudio, batching 3,5s, `@lid`, Campanhas, Onboarding multi-nicho, Baileys `7.3.0` + AES-256 no Neon, deploy `foclient.com`/`api.foclient.com`, trial 30d, CEP+feriados, Round Robin, `ServiceProtocol`, QA-V3 (17 fixes + DEF-17) e calibração IA (255 + 20/20 cenários conversacionais).
+- **Resiliência Neon/Render & Timeout Front (2026-12-28):** `GET /api/live` (zero-DB) no `render.yaml`, `GET /api/health` leve (`?db=1` com timeout 4s), schedulers adaptativos (15 min ocioso em prod para auto-suspend do Neon), handler HTTP `503` em falha de DB e `fetchWithTimeout` (20s/45s) em `frontend/src/services/api.ts`.
+- **Validadores & Governança CI/CD (2026-12-29):** validadores offline de CPF/CNPJ/RG/CRM-CRO-CRBM/e-mail/senha (`document-validators.ts`, `documentValidators.ts` + 8 testes), CI (`.github/workflows/ci.yml`), template de PR e regra de branches (`feat/*` → `main` → PR `deploy/production`).

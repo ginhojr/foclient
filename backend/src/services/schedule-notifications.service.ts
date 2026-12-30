@@ -345,6 +345,8 @@ export async function triggerProactivePostStatusNotification(params: {
 
   if (consentOk && delayMinutes === 0) {
     await dispatchSingleNotification(notif.id);
+  } else if (consentOk) {
+    nudgeReminderScheduler(scheduledFor);
   }
 }
 
@@ -420,6 +422,9 @@ export async function scheduleAppointmentReminders(params: {
         dedupeKey,
       },
     });
+    if (hasWhatsappConsent(appointment.contact)) {
+      nudgeReminderScheduler(new Date(Math.max(scheduledMs, now)));
+    }
   }
 }
 
@@ -509,16 +514,88 @@ export async function sendManualAppointmentReminder(
   };
 }
 
-let reminderInterval: ReturnType<typeof setInterval> | null = null;
+const DEFAULT_REMINDER_IDLE_POLL_MS =
+  process.env.REMINDER_IDLE_POLL_MS !== undefined
+    ? Math.max(60_000, Number(process.env.REMINDER_IDLE_POLL_MS) || 15 * 60_000)
+    : process.env.NODE_ENV === 'production'
+      ? 15 * 60_000 // 15 min idle in prod so Neon PostgreSQL can auto-suspend after 5 min!
+      : 60_000;
+const REMINDER_ERROR_BACKOFF_MS = 15 * 60_000;
 
-export function startReminderScheduler(): void {
-  if (reminderInterval) return;
-  reminderInterval = setInterval(() => {
-    processDueReminders().catch((err) =>
-      console.error('[ReminderScheduler] Erro ao processar lembretes:', err)
-    );
-    processExpiredWaitlistOffers().catch((err) =>
+let reminderTimer: ReturnType<typeof setTimeout> | null = null;
+let reminderNextWakeAt = 0;
+
+function isDbConnectionOrQuotaError(err: unknown): boolean {
+  const msg = String((err as any)?.message ?? err ?? '');
+  return (
+    (err as any)?.name === 'PrismaClientInitializationError' ||
+    /Can't reach database server|exceeded the quota|402 Payment Required|ECONNREFUSED|ETIMEDOUT/i.test(
+      msg
+    )
+  );
+}
+
+function scheduleNextReminderTick(delayMs: number): void {
+  const safeDelay = Math.max(30_000, Math.min(delayMs, DEFAULT_REMINDER_IDLE_POLL_MS));
+  const targetAt = Date.now() + safeDelay;
+  if (reminderTimer) clearTimeout(reminderTimer);
+  reminderNextWakeAt = targetAt;
+  reminderTimer = setTimeout(() => {
+    reminderTimer = null;
+    void runReminderSchedulerTick();
+  }, safeDelay);
+  reminderTimer.unref?.();
+}
+
+/**
+ * Nudges the adaptive scheduler when a new reminder is scheduled sooner than the current idle sleep.
+ */
+export function nudgeReminderScheduler(scheduledFor?: Date): void {
+  if (!reminderTimer) return;
+  const targetMs = scheduledFor ? Math.max(30_000, scheduledFor.getTime() - Date.now() + 5_000) : 30_000;
+  const desiredWakeAt = Date.now() + targetMs;
+  if (desiredWakeAt < reminderNextWakeAt - 10_000) {
+    scheduleNextReminderTick(targetMs);
+  }
+}
+
+async function runReminderSchedulerTick(): Promise<void> {
+  try {
+    await processDueReminders();
+    await processExpiredWaitlistOffers().catch((err) =>
       console.error('[WaitlistScheduler] Erro ao expirar/repassar ofertas de encaixe:', err)
     );
-  }, 60 * 1000);
+    const nextPending = await prisma.appointmentNotification.findFirst({
+      where: {
+        type: { in: ['REMINDER', 'FEEDBACK', 'NO_SHOW_RECOVERY'] },
+        status: 'PENDING',
+      },
+      orderBy: { scheduledFor: 'asc' },
+      select: { scheduledFor: true },
+    });
+    if (nextPending?.scheduledFor) {
+      const diff = nextPending.scheduledFor.getTime() - Date.now() + 5_000;
+      if (diff <= DEFAULT_REMINDER_IDLE_POLL_MS) {
+        scheduleNextReminderTick(Math.max(60_000, diff));
+        return;
+      }
+    }
+    scheduleNextReminderTick(DEFAULT_REMINDER_IDLE_POLL_MS);
+  } catch (err) {
+    if (isDbConnectionOrQuotaError(err)) {
+      console.warn(
+        `[ReminderScheduler] Banco indisponível/suspenso — aguardando ${Math.round(REMINDER_ERROR_BACKOFF_MS / 60_000)} min antes de tentar novamente.`
+      );
+      scheduleNextReminderTick(REMINDER_ERROR_BACKOFF_MS);
+    } else {
+      console.error('[ReminderScheduler] Erro ao processar lembretes:', err);
+      scheduleNextReminderTick(DEFAULT_REMINDER_IDLE_POLL_MS);
+    }
+  }
+}
+
+export function startReminderScheduler(): void {
+  if (reminderTimer) return;
+  // Delay initial tick slightly so boot stays fast and avoids hammering DB during cold start
+  scheduleNextReminderTick(process.env.NODE_ENV === 'production' ? 2 * 60_000 : 60_000);
 }

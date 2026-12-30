@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { recordAuditLog } from '../lib/audit';
 import { encryptSecret } from '../lib/crypto';
 import { prisma } from '../lib/prisma';
-import { authenticate } from '../middlewares/auth';
+import { authenticate, requireRoles } from '../middlewares/auth';
 import { whatsAppManager } from '../providers/whatsapp/WhatsAppManager';
 import {
   formatPhoneDisplay,
@@ -42,22 +42,30 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
   app.post(
     '/api/whatsapp/connect',
     {
-      preHandler: [authenticate],
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
       schema: {
         tags: ['WhatsApp'],
         summary: 'Inicia sessão WhatsApp Multi-Device para o tenant e gera QR Code em tempo real',
       },
     },
     async (request, reply) => {
+      const body = (request.body as { fresh?: boolean } | null | undefined) ?? {};
       const provider = await whatsAppManager.getProviderForTenant(request.tenantId);
-      const statusInfo = await provider.connect(request.tenantId);
+      const statusInfo = await provider.connect(request.tenantId, {
+        initiatedByUser: true,
+        fresh: Boolean(body.fresh),
+      });
 
       await recordAuditLog({
         tenantId: request.tenantId,
         userId: request.user?.sub,
         action: 'WHATSAPP_CONNECT_INIT',
         entity: 'whatsapp_instances',
-        metadata: { provider: statusInfo.provider, status: statusInfo.status },
+        metadata: {
+          provider: statusInfo.provider,
+          status: statusInfo.status,
+          fresh: Boolean(body.fresh),
+        },
         ipAddress: request.ip,
       });
 
@@ -68,7 +76,7 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
   app.post(
     '/api/whatsapp/disconnect',
     {
-      preHandler: [authenticate],
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
       schema: {
         tags: ['WhatsApp'],
         summary: 'Desconecta e encerra a sessão WhatsApp do tenant ativo',
@@ -107,7 +115,17 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
 
       const { to, text } = parsed.data;
       const provider = await whatsAppManager.getProviderForTenant(request.tenantId);
-      const sent = await provider.sendText(request.tenantId, to, text);
+
+      let sent;
+      try {
+        sent = await provider.sendText(request.tenantId, to, text);
+      } catch (err: any) {
+        const reason = err?.message || 'Erro desconhecido no protocolo WhatsApp';
+        request.log.error({ err, tenantId: request.tenantId, to }, '[WhatsApp Send] Failed');
+        return reply.status(502).send({
+          error: `Falha ao enviar mensagem pelo WhatsApp (${reason}). Verifique se o número possui WhatsApp ativo e se a sessão está conectada.`,
+        });
+      }
 
       const normalized = normalizePhoneDigits(to);
       if (normalized) {
@@ -140,7 +158,13 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
               status: 'OPEN',
               unreadCount: 0,
               channel: 'WhatsApp Oficial',
+              lastMessageAt: new Date(),
             },
+          });
+        } else {
+          await prisma.conversation.update({
+            where: { id: conv.id },
+            data: { lastMessageAt: new Date() },
           });
         }
 
@@ -166,7 +190,7 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
   app.patch(
     '/api/whatsapp/provider',
     {
-      preHandler: [authenticate],
+      preHandler: [authenticate, requireRoles('SUPER_ADMIN', 'TENANT_ADMIN', 'MANAGER')],
       schema: {
         tags: ['WhatsApp'],
         summary: 'Alterna Strategy Provider (BAILEYS <-> META_CLOUD_API) com criptografia AES-256',
