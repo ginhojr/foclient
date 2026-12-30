@@ -369,6 +369,10 @@ export type LgpdStatus = 'ativo' | 'opt_out' | 'anonimizado';
 export interface Contact {
   id: string;
   name: string;
+  legalName?: string;
+  cpf?: string;
+  cnpj?: string;
+  rg?: string;
   phone: string;
   email: string;
   stage: CrmStage;

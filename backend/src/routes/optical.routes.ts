@@ -1,5 +1,6 @@
 import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { validateCNPJ, validateCPF } from '../lib/document-validators';
 import { authenticate, requireRoles } from '../middlewares/auth';
 import {
   approveAndSendSupplierOrder,
@@ -16,8 +17,37 @@ import {
   updateSupplier,
 } from '../services/optical.service';
 
+const supplierCpfField = z
+  .string()
+  .optional()
+  .transform((v) => (v ?? '').trim())
+  .superRefine((val, ctx) => {
+    if (!val) return;
+    const res = validateCPF(val);
+    if (!res.valid) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: res.error || 'CPF inválido.' });
+    }
+  })
+  .transform((val) => (val ? validateCPF(val).formatted || val : ''));
+
+const supplierCnpjField = z
+  .string()
+  .optional()
+  .transform((v) => (v ?? '').trim())
+  .superRefine((val, ctx) => {
+    if (!val) return;
+    const res = validateCNPJ(val);
+    if (!res.valid) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: res.error || 'CNPJ inválido.' });
+    }
+  })
+  .transform((val) => (val ? validateCNPJ(val).formatted || val : ''));
+
 const supplierSchema = z.object({
   name: z.string().min(2),
+  legalName: z.string().optional(),
+  cpf: supplierCpfField,
+  cnpj: supplierCnpjField,
   contactName: z.string().optional(),
   phone: z.string().optional(),
   whatsapp: z.string().min(8),
@@ -92,7 +122,9 @@ export async function opticalRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const parsed = supplierSchema.safeParse(request.body);
       if (!parsed.success) {
-        return reply.status(400).send({ error: 'Dados do fornecedor inválidos.' });
+        return reply.status(400).send({
+          error: parsed.error.issues[0]?.message || 'Dados do fornecedor inválidos.',
+        });
       }
       const supplier = await createSupplier({
         tenantId: request.tenantId,
@@ -112,7 +144,9 @@ export async function opticalRoutes(app: FastifyInstance) {
       const { id } = request.params as { id: string };
       const parsed = supplierSchema.partial().safeParse(request.body);
       if (!parsed.success) {
-        return reply.status(400).send({ error: 'Dados inválidos.' });
+        return reply.status(400).send({
+          error: parsed.error.issues[0]?.message || 'Dados inválidos.',
+        });
       }
       const supplier = await updateSupplier(request.tenantId, id, parsed.data);
       if (!supplier) return reply.status(404).send({ error: 'Fornecedor não encontrado.' });

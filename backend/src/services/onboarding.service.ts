@@ -649,6 +649,10 @@ export interface OnboardingProfessionalInput {
 export interface CompleteOnboardingInput {
   businessNiche: BusinessNiche;
   companyName: string;
+  legalName?: string;
+  cpf?: string;
+  cnpj?: string;
+  rg?: string;
   whatsappNumber?: string;
   agentName?: string;
   agentTone?: 'Consultivo' | 'Amigável' | 'Direto';
@@ -788,6 +792,10 @@ export async function getTenantOnboardingState(tenantId: string) {
   return {
     tenantId: tenant.id,
     companyName: tenant.name,
+    legalName: tenant.legalName || '',
+    cpf: tenant.cpf || '',
+    cnpj: tenant.cnpj || '',
+    rg: tenant.rg || '',
     segment: tenant.segment,
     businessNiche: resolveBusinessNiche(tenant.businessNiche) ?? inferredNiche,
     whatsappNumber: tenant.whatsappNumber,
@@ -1273,6 +1281,10 @@ export async function completeTenantOnboarding(params: {
       where: { id: tenantId },
       data: {
         name: data.companyName.trim(),
+        legalName: data.legalName?.trim() || null,
+        cpf: data.cpf?.trim() || null,
+        cnpj: data.cnpj?.trim() || null,
+        rg: data.rg?.trim() || null,
         segment: nicheMeta.label,
         businessNiche: data.businessNiche,
         ...(data.whatsappNumber?.trim() ? { whatsappNumber: data.whatsappNumber.trim() } : {}),

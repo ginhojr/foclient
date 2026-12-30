@@ -84,6 +84,10 @@ export function serializeContact(contact: Contact) {
   return {
     id: contact.id,
     name: contact.name,
+    legalName: contact.legalName ?? undefined,
+    cpf: contact.cpf ?? undefined,
+    cnpj: contact.cnpj ?? undefined,
+    rg: contact.rg ?? undefined,
     phone: contact.phone,
     email: contact.email,
     stage: contact.stage,

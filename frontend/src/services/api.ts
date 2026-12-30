@@ -341,6 +341,10 @@ export const api = {
   },
   createContact: (payload: {
     name: string;
+    legalName?: string;
+    cpf?: string;
+    cnpj?: string;
+    rg?: string;
     phone: string;
     email?: string;
     stage?: string;

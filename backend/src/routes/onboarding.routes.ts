@@ -1,5 +1,6 @@
 import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { validateCNPJ, validateCPF, validateRG } from '../lib/document-validators';
 import { authenticate, requireRoles } from '../middlewares/auth';
 import { lookupBrazilianCep } from '../services/cep.service';
 import {
@@ -46,9 +47,55 @@ const draftSchema = z.object({
   draft: z.record(z.string(), z.unknown()),
 });
 
+const optionalCpfField = z
+  .string()
+  .optional()
+  .default('')
+  .transform((v) => v.trim())
+  .superRefine((val, ctx) => {
+    if (!val) return;
+    const res = validateCPF(val);
+    if (!res.valid) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: res.error || 'CPF inválido.' });
+    }
+  })
+  .transform((val) => (val ? validateCPF(val).formatted || val : ''));
+
+const optionalCnpjField = z
+  .string()
+  .optional()
+  .default('')
+  .transform((v) => v.trim())
+  .superRefine((val, ctx) => {
+    if (!val) return;
+    const res = validateCNPJ(val);
+    if (!res.valid) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: res.error || 'CNPJ inválido.' });
+    }
+  })
+  .transform((val) => (val ? validateCNPJ(val).formatted || val : ''));
+
+const optionalRgField = z
+  .string()
+  .optional()
+  .default('')
+  .transform((v) => v.trim())
+  .superRefine((val, ctx) => {
+    if (!val) return;
+    const res = validateRG(val);
+    if (!res.valid) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: res.error || 'RG inválido.' });
+    }
+  })
+  .transform((val) => (val ? validateRG(val).formatted || val : ''));
+
 const completeSchema = z.object({
   businessNiche: businessNicheEnum,
   companyName: z.string().min(2, 'Informe o nome da empresa.'),
+  legalName: z.string().optional().default(''),
+  cpf: optionalCpfField,
+  cnpj: optionalCnpjField,
+  rg: optionalRgField,
   whatsappNumber: z.string().optional().default(''),
   agentName: z.string().min(2).max(50).optional().default('Clara IA'),
   agentTone: z.enum(['Consultivo', 'Amigável', 'Direto']).optional().default('Consultivo'),
