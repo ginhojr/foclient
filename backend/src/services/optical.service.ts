@@ -38,6 +38,9 @@ export async function listSuppliers(tenantId: string) {
 export async function createSupplier(params: {
   tenantId: string;
   name: string;
+  legalName?: string;
+  cpf?: string;
+  cnpj?: string;
   contactName?: string;
   phone?: string;
   whatsapp: string;
@@ -51,6 +54,9 @@ export async function createSupplier(params: {
     data: {
       tenantId: params.tenantId,
       name: params.name.trim(),
+      legalName: params.legalName?.trim() || null,
+      cpf: params.cpf?.trim() || null,
+      cnpj: params.cnpj?.trim() || null,
       contactName: params.contactName?.trim() || '',
       phone: params.phone?.trim() || params.whatsapp.trim(),
       whatsapp: params.whatsapp.trim(),
@@ -79,6 +85,9 @@ export async function updateSupplier(
   supplierId: string,
   data: Partial<{
     name: string;
+    legalName: string | null;
+    cpf: string | null;
+    cnpj: string | null;
     contactName: string;
     phone: string;
     whatsapp: string;

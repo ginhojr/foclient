@@ -2,6 +2,7 @@ import { CrmStage, LgpdStatus } from '@prisma/client';
 import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { recordAuditLog } from '../lib/audit';
+import { validateCNPJ, validateCPF, validateRG } from '../lib/document-validators';
 import { prisma } from '../lib/prisma';
 import { authenticate, requireRoles } from '../middlewares/auth';
 import { emitAutomationEvent } from '../services/automation-engine.service';
@@ -11,8 +12,51 @@ import {
   serializeContact,
 } from '../services/serializer.service';
 
+const optionalCpf = z
+  .string()
+  .optional()
+  .transform((v) => (v ?? '').trim())
+  .superRefine((val, ctx) => {
+    if (!val) return;
+    const res = validateCPF(val);
+    if (!res.valid) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: res.error || 'CPF inválido.' });
+    }
+  })
+  .transform((val) => (val ? validateCPF(val).formatted || val : ''));
+
+const optionalCnpj = z
+  .string()
+  .optional()
+  .transform((v) => (v ?? '').trim())
+  .superRefine((val, ctx) => {
+    if (!val) return;
+    const res = validateCNPJ(val);
+    if (!res.valid) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: res.error || 'CNPJ inválido.' });
+    }
+  })
+  .transform((val) => (val ? validateCNPJ(val).formatted || val : ''));
+
+const optionalRg = z
+  .string()
+  .optional()
+  .transform((v) => (v ?? '').trim())
+  .superRefine((val, ctx) => {
+    if (!val) return;
+    const res = validateRG(val);
+    if (!res.valid) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: res.error || 'RG inválido.' });
+    }
+  })
+  .transform((val) => (val ? validateRG(val).formatted || val : ''));
+
 const createContactSchema = z.object({
   name: z.string().min(2),
+  legalName: z.string().optional().default(''),
+  cpf: optionalCpf,
+  cnpj: optionalCnpj,
+  rg: optionalRg,
   phone: z.string().min(8),
   email: z.string().optional().default(''),
   stage: z
@@ -33,6 +77,10 @@ const createContactSchema = z.object({
 
 const patchContactSchema = z.object({
   name: z.string().min(2).optional(),
+  legalName: z.string().optional(),
+  cpf: optionalCpf,
+  cnpj: optionalCnpj,
+  rg: optionalRg,
   phone: z.string().optional(),
   email: z.string().optional(),
   stage: z
@@ -121,10 +169,12 @@ export async function contactsRoutes(app: FastifyInstance): Promise<void> {
     async (request, reply) => {
       const parsed = createContactSchema.safeParse(request.body);
       if (!parsed.success) {
-        return reply.status(400).send({ error: 'Dados do contato inválidos.' });
+        return reply.status(400).send({
+          error: parsed.error.issues[0]?.message || 'Dados do contato inválidos.',
+        });
       }
 
-      const { name, phone, email, stage, tags, origin, lgpdConsent, marketingOptIn } = parsed.data;
+      const { name, legalName, cpf, cnpj, rg, phone, email, stage, tags, origin, lgpdConsent, marketingOptIn } = parsed.data;
       const norm = normalizePhoneDigits(phone);
 
       if (norm) {
@@ -145,6 +195,10 @@ export async function contactsRoutes(app: FastifyInstance): Promise<void> {
         data: {
           tenantId: request.tenantId,
           name,
+          legalName: legalName?.trim() || null,
+          cpf: cpf || null,
+          cnpj: cnpj || null,
+          rg: rg || null,
           phone: formatPhoneDisplay(norm || phone),
           phoneNormalized: norm || phone,
           email,
@@ -213,7 +267,9 @@ export async function contactsRoutes(app: FastifyInstance): Promise<void> {
       const { id } = request.params as { id: string };
       const parsed = patchContactSchema.safeParse(request.body);
       if (!parsed.success) {
-        return reply.status(400).send({ error: 'Payload inválido.' });
+        return reply.status(400).send({
+          error: parsed.error.issues[0]?.message || 'Payload inválido.',
+        });
       }
 
       const existing = await prisma.contact.findFirst({
@@ -235,10 +291,15 @@ export async function contactsRoutes(app: FastifyInstance): Promise<void> {
         }
       }
 
+      const bodyRaw = (request.body ?? {}) as Record<string, unknown>;
       const updated = await prisma.contact.update({
         where: { id },
         data: {
           name: parsed.data.name,
+          ...(bodyRaw.legalName !== undefined ? { legalName: parsed.data.legalName?.trim() || null } : {}),
+          ...(bodyRaw.cpf !== undefined ? { cpf: parsed.data.cpf || null } : {}),
+          ...(bodyRaw.cnpj !== undefined ? { cnpj: parsed.data.cnpj || null } : {}),
+          ...(bodyRaw.rg !== undefined ? { rg: parsed.data.rg || null } : {}),
           phone: parsed.data.phone,
           phoneNormalized: parsed.data.phone ? normalizePhoneDigits(parsed.data.phone) : undefined,
           email: parsed.data.email,

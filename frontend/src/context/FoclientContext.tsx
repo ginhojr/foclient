@@ -129,6 +129,10 @@ interface FoclientContextValue {
   // Contacts & LGPD
   createContact: (payload: {
     name: string;
+    legalName?: string;
+    cpf?: string;
+    cnpj?: string;
+    rg?: string;
     phone: string;
     email?: string;
     stage?: CrmStage;
@@ -878,6 +882,10 @@ export function FoclientProvider({ children }: { children: React.ReactNode }) {
 
   const createContact = async (payload: {
     name: string;
+    legalName?: string;
+    cpf?: string;
+    cnpj?: string;
+    rg?: string;
     phone: string;
     email?: string;
     stage?: CrmStage;

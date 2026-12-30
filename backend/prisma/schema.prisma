@@ -128,6 +128,10 @@ model Tenant {
   id                  String       @id @default(uuid()) @db.Uuid
   slug                String       @unique
   name                String
+  legalName           String?      @map("legal_name")
+  cpf                 String?
+  cnpj                String?
+  rg                  String?
   segment             String       @default("Comercial B2B/B2C")
   businessNiche       String?      @map("business_niche")
   onboardingCompleted Boolean      @default(true) @map("onboarding_completed")
@@ -271,6 +275,10 @@ model Contact {
   id              String     @id @default(uuid()) @db.Uuid
   tenantId        String     @map("tenant_id") @db.Uuid
   name            String
+  legalName       String?    @map("legal_name")
+  cpf             String?
+  cnpj            String?
+  rg              String?
   phone           String
   phoneNormalized String     @map("phone_normalized")
   email           String     @default("")
@@ -815,6 +823,9 @@ model Supplier {
   id          String   @id @default(uuid()) @db.Uuid
   tenantId    String   @map("tenant_id") @db.Uuid
   name        String
+  legalName   String?  @map("legal_name")
+  cpf         String?
+  cnpj        String?
   contactName String   @default("") @map("contact_name")
   phone       String   @default("")
   whatsapp    String   @default("")

@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useFoclient } from '../../context/FoclientContext';
 import { api } from '../../services/api';
+import { formatCNPJ, formatCPF, validateCNPJ, validateCPF } from '../../utils/documentValidators';
 
 interface StageMeta {
   stage: string;
@@ -24,6 +25,9 @@ interface StageMeta {
 interface SupplierItem {
   id: string;
   name: string;
+  legalName?: string | null;
+  cpf?: string | null;
+  cnpj?: string | null;
   contactName: string;
   whatsapp: string;
   category: string;
@@ -73,6 +77,10 @@ export function OpticsScreen() {
 
   // New supplier form
   const [supName, setSupName] = useState('');
+  const [supLegalName, setSupLegalName] = useState('');
+  const [supCnpj, setSupCnpj] = useState('');
+  const [supCpf, setSupCpf] = useState('');
+  const [supDocErrors, setSupDocErrors] = useState<{ cpf?: string; cnpj?: string }>({});
   const [supContact, setSupContact] = useState('');
   const [supWhatsapp, setSupWhatsapp] = useState('');
   const [supCategory, setSupCategory] = useState('LABORATORIO');
@@ -112,14 +120,35 @@ export function OpticsScreen() {
   const handleCreateSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supName.trim() || !supWhatsapp.trim()) return;
+    const nextErrs: { cpf?: string; cnpj?: string } = {};
+    if (supCnpj.trim()) {
+      const r = validateCNPJ(supCnpj);
+      if (!r.valid) nextErrs.cnpj = r.error;
+    }
+    if (supCpf.trim()) {
+      const r = validateCPF(supCpf);
+      if (!r.valid) nextErrs.cpf = r.error;
+    }
+    if (nextErrs.cpf || nextErrs.cnpj) {
+      setSupDocErrors(nextErrs);
+      setFeedback(nextErrs.cnpj || nextErrs.cpf || 'Verifique os documentos informados.');
+      return;
+    }
     try {
       await api.createSupplier({
         name: supName.trim(),
+        legalName: supLegalName.trim() || undefined,
+        cnpj: supCnpj.trim() || undefined,
+        cpf: supCpf.trim() || undefined,
         contactName: supContact.trim(),
         whatsapp: supWhatsapp.trim(),
         category: supCategory,
       });
       setSupName('');
+      setSupLegalName('');
+      setSupCnpj('');
+      setSupCpf('');
+      setSupDocErrors({});
       setSupContact('');
       setSupWhatsapp('');
       setFeedback('Fornecedor cadastrado com sucesso!');
@@ -459,19 +488,63 @@ export function OpticsScreen() {
         <div className="space-y-5">
           <form
             onSubmit={handleCreateSupplier}
-            className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 grid grid-cols-1 md:grid-cols-5 gap-3"
+            className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 grid grid-cols-1 md:grid-cols-4 gap-3"
           >
             <input
               value={supName}
               onChange={(e) => setSupName(e.target.value)}
-              placeholder="Nome do Fornecedor / Lab *"
+              placeholder="Nome Fantasia / Fornecedor *"
               required
               className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs"
             />
             <input
+              value={supLegalName}
+              onChange={(e) => setSupLegalName(e.target.value)}
+              placeholder="Razão Social (se PJ)"
+              className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs"
+            />
+            <input
+              value={supCnpj}
+              onChange={(e) => {
+                setSupCnpj(formatCNPJ(e.target.value));
+                if (supDocErrors.cnpj) setSupDocErrors((p) => ({ ...p, cnpj: undefined }));
+              }}
+              onBlur={() => {
+                if (!supCnpj.trim()) {
+                  setSupDocErrors((p) => ({ ...p, cnpj: undefined }));
+                  return;
+                }
+                const r = validateCNPJ(supCnpj);
+                setSupDocErrors((p) => ({ ...p, cnpj: r.valid ? undefined : r.error }));
+              }}
+              placeholder="CNPJ (00.000.000/0000-00)"
+              className={`rounded-xl border bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs ${
+                supDocErrors.cnpj ? 'border-rose-400' : 'border-slate-200 dark:border-slate-700'
+              }`}
+            />
+            <input
+              value={supCpf}
+              onChange={(e) => {
+                setSupCpf(formatCPF(e.target.value));
+                if (supDocErrors.cpf) setSupDocErrors((p) => ({ ...p, cpf: undefined }));
+              }}
+              onBlur={() => {
+                if (!supCpf.trim()) {
+                  setSupDocErrors((p) => ({ ...p, cpf: undefined }));
+                  return;
+                }
+                const r = validateCPF(supCpf);
+                setSupDocErrors((p) => ({ ...p, cpf: r.valid ? undefined : r.error }));
+              }}
+              placeholder="CPF (se Pessoa Física)"
+              className={`rounded-xl border bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs ${
+                supDocErrors.cpf ? 'border-rose-400' : 'border-slate-200 dark:border-slate-700'
+              }`}
+            />
+            <input
               value={supContact}
               onChange={(e) => setSupContact(e.target.value)}
-              placeholder="Contato (ex: João)"
+              placeholder="Nome do Responsável (ex: João)"
               className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs"
             />
             <input
@@ -511,6 +584,14 @@ export function OpticsScreen() {
                     {s.category}
                   </span>
                   <h4 className="text-sm font-bold text-slate-900 dark:text-white">{s.name}</h4>
+                  {s.legalName && (
+                    <p className="text-[11px] text-slate-500">{s.legalName}</p>
+                  )}
+                  {(s.cnpj || s.cpf) && (
+                    <p className="text-[11px] text-slate-500">
+                      {s.cnpj ? `CNPJ: ${s.cnpj}` : `CPF: ${s.cpf}`}
+                    </p>
+                  )}
                   <p className="text-xs text-slate-500">WhatsApp: {s.whatsapp}</p>
                   {s.contactName && (
                     <p className="text-xs text-slate-400">Contato: {s.contactName}</p>

@@ -18,6 +18,13 @@ import { useFoclient } from '../../context/FoclientContext';
 import { api } from '../../services/api';
 import { Contact, CrmStage, ServiceProtocol } from '../../types/foclient';
 import {
+  formatCNPJ,
+  formatCPF,
+  validateCNPJ,
+  validateCPF,
+  validateRG,
+} from '../../utils/documentValidators';
+import {
   exportContactsToCSV,
   filterContacts,
   formatBRL,
@@ -108,6 +115,15 @@ export function ContactsScreen() {
 
   // Form state para novo cliente
   const [newName, setNewName] = useState('');
+  const [newLegalName, setNewLegalName] = useState('');
+  const [newCpf, setNewCpf] = useState('');
+  const [newCnpj, setNewCnpj] = useState('');
+  const [newRg, setNewRg] = useState('');
+  const [contactDocErrors, setContactDocErrors] = useState<{
+    cpf?: string;
+    cnpj?: string;
+    rg?: string;
+  }>({});
   const [newPhone, setNewPhone] = useState('');
   const [newEmail, setNewEmail] = useState('');
   const [newStage, setNewStage] = useState<CrmStage>('novo_lead');
@@ -117,6 +133,11 @@ export function ContactsScreen() {
 
   const resetNewContactForm = () => {
     setNewName('');
+    setNewLegalName('');
+    setNewCpf('');
+    setNewCnpj('');
+    setNewRg('');
+    setContactDocErrors({});
     setNewPhone('');
     setNewEmail('');
     setNewStage('novo_lead');
@@ -139,6 +160,24 @@ export function ContactsScreen() {
     e.preventDefault();
     if (!newName.trim() || !newPhone.trim()) return;
 
+    const nextErrs: { cpf?: string; cnpj?: string; rg?: string } = {};
+    if (newCpf.trim()) {
+      const r = validateCPF(newCpf);
+      if (!r.valid) nextErrs.cpf = r.error;
+    }
+    if (newCnpj.trim()) {
+      const r = validateCNPJ(newCnpj);
+      if (!r.valid) nextErrs.cnpj = r.error;
+    }
+    if (newRg.trim()) {
+      const r = validateRG(newRg);
+      if (!r.valid) nextErrs.rg = r.error;
+    }
+    if (nextErrs.cpf || nextErrs.cnpj || nextErrs.rg) {
+      setContactDocErrors(nextErrs);
+      return;
+    }
+
     try {
       setIsSubmitting(true);
       const tags = newTagInput
@@ -148,6 +187,10 @@ export function ContactsScreen() {
 
       await createContact({
         name: newName.trim(),
+        legalName: newLegalName.trim() || undefined,
+        cpf: newCpf.trim() || undefined,
+        cnpj: newCnpj.trim() || undefined,
+        rg: newRg.trim() || undefined,
         phone: newPhone.trim(),
         email: newEmail.trim() || undefined,
         stage: newStage,
@@ -594,6 +637,128 @@ export function ContactsScreen() {
                     value={newEmail}
                     onChange={(e) => setNewEmail(e.target.value)}
                     placeholder="Ex: cliente@email.com"
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    CPF (Pessoa Física)
+                  </label>
+                  <input
+                    type="text"
+                    value={newCpf}
+                    onChange={(e) => {
+                      setNewCpf(formatCPF(e.target.value));
+                      if (contactDocErrors.cpf) {
+                        setContactDocErrors((prev) => ({ ...prev, cpf: undefined }));
+                      }
+                    }}
+                    onBlur={() => {
+                      if (!newCpf.trim()) {
+                        setContactDocErrors((prev) => ({ ...prev, cpf: undefined }));
+                        return;
+                      }
+                      const r = validateCPF(newCpf);
+                      setContactDocErrors((prev) => ({ ...prev, cpf: r.valid ? undefined : r.error }));
+                    }}
+                    placeholder="000.000.000-00"
+                    className={`w-full px-3 py-2 text-xs rounded-lg border bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none ${
+                      contactDocErrors.cpf
+                        ? 'border-rose-400 focus:border-rose-500'
+                        : 'border-slate-200 dark:border-slate-700 focus:border-emerald-500'
+                    }`}
+                  />
+                  {contactDocErrors.cpf && (
+                    <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">
+                      {contactDocErrors.cpf}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    RG (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={newRg}
+                    onChange={(e) => {
+                      setNewRg(e.target.value.toUpperCase());
+                      if (contactDocErrors.rg) {
+                        setContactDocErrors((prev) => ({ ...prev, rg: undefined }));
+                      }
+                    }}
+                    onBlur={() => {
+                      if (!newRg.trim()) {
+                        setContactDocErrors((prev) => ({ ...prev, rg: undefined }));
+                        return;
+                      }
+                      const r = validateRG(newRg);
+                      setContactDocErrors((prev) => ({ ...prev, rg: r.valid ? undefined : r.error }));
+                    }}
+                    placeholder="Ex: 12.345.678-X"
+                    className={`w-full px-3 py-2 text-xs rounded-lg border bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none ${
+                      contactDocErrors.rg
+                        ? 'border-rose-400 focus:border-rose-500'
+                        : 'border-slate-200 dark:border-slate-700 focus:border-emerald-500'
+                    }`}
+                  />
+                  {contactDocErrors.rg && (
+                    <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">
+                      {contactDocErrors.rg}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    CNPJ (se Pessoa Jurídica)
+                  </label>
+                  <input
+                    type="text"
+                    value={newCnpj}
+                    onChange={(e) => {
+                      setNewCnpj(formatCNPJ(e.target.value));
+                      if (contactDocErrors.cnpj) {
+                        setContactDocErrors((prev) => ({ ...prev, cnpj: undefined }));
+                      }
+                    }}
+                    onBlur={() => {
+                      if (!newCnpj.trim()) {
+                        setContactDocErrors((prev) => ({ ...prev, cnpj: undefined }));
+                        return;
+                      }
+                      const r = validateCNPJ(newCnpj);
+                      setContactDocErrors((prev) => ({ ...prev, cnpj: r.valid ? undefined : r.error }));
+                    }}
+                    placeholder="00.000.000/0000-00"
+                    className={`w-full px-3 py-2 text-xs rounded-lg border bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none ${
+                      contactDocErrors.cnpj
+                        ? 'border-rose-400 focus:border-rose-500'
+                        : 'border-slate-200 dark:border-slate-700 focus:border-emerald-500'
+                    }`}
+                  />
+                  {contactDocErrors.cnpj && (
+                    <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">
+                      {contactDocErrors.cnpj}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Razão Social (se PJ)
+                  </label>
+                  <input
+                    type="text"
+                    value={newLegalName}
+                    onChange={(e) => setNewLegalName(e.target.value)}
+                    placeholder="Ex: Empresa Cliente Ltda"
                     className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
                   />
                 </div>

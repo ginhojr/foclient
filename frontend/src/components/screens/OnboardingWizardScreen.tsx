@@ -29,6 +29,13 @@ import {
 import { useFoclient } from '../../context/FoclientContext';
 import { api } from '../../services/api';
 import { BusinessNiche, DayHoursConfig, UnitHoliday } from '../../types/foclient';
+import {
+  formatCNPJ,
+  formatCPF,
+  validateCNPJ,
+  validateCPF,
+  validateRG,
+} from '../../utils/documentValidators';
 import { formatBRL, formatServicePrice } from '../../utils/foclientLogic';
 import { BrandLogo } from '../BrandLogo';
 import { TeamAccountsPanel } from './TeamAccountsPanel';
@@ -276,6 +283,11 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
   // Form state
   const [businessNiche, setBusinessNiche] = useState<BusinessNiche>('ODONTOLOGIA');
   const [companyName, setCompanyName] = useState<string>(activeTenant?.name || '');
+  const [legalName, setLegalName] = useState<string>('');
+  const [companyCpf, setCompanyCpf] = useState<string>('');
+  const [companyCnpj, setCompanyCnpj] = useState<string>('');
+  const [companyRg, setCompanyRg] = useState<string>('');
+  const [docErrors, setDocErrors] = useState<{ cpf?: string; cnpj?: string; rg?: string }>({});
   const [whatsappNumber, setWhatsappNumber] = useState<string>(activeTenant?.whatsappNumber || '');
   const [agentName, setAgentName] = useState<string>('Clara IA');
   const [agentTone, setAgentTone] = useState<'Consultivo' | 'Amigável' | 'Direto'>('Consultivo');
@@ -422,6 +434,10 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
 
         setBusinessNiche(niche);
         setCompanyName(draft.companyName || res.companyName || activeTenant?.name || '');
+        setLegalName(draft.legalName ?? res.legalName ?? '');
+        setCompanyCpf(draft.cpf ?? res.cpf ?? '');
+        setCompanyCnpj(draft.cnpj ?? res.cnpj ?? '');
+        setCompanyRg(draft.rg ?? res.rg ?? '');
         setWhatsappNumber(draft.whatsappNumber ?? res.whatsappNumber ?? '');
         setAgentName(draft.agentName || res.agent?.name || 'Clara IA');
         setAgentTone(draft.agentTone || res.agent?.tone || 'Consultivo');
@@ -660,6 +676,10 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
         draft: {
           businessNiche,
           companyName,
+          legalName,
+          cpf: companyCpf,
+          cnpj: companyCnpj,
+          rg: companyRg,
           whatsappNumber,
           agentName,
           agentTone,
@@ -685,6 +705,15 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
     const issues: { step: number; message: string }[] = [];
     if (companyName.trim().length < 2) {
       issues.push({ step: 1, message: 'Informe o nome da empresa (mínimo 2 caracteres).' });
+    }
+    if (companyCpf.trim() && !validateCPF(companyCpf).valid) {
+      issues.push({ step: 1, message: validateCPF(companyCpf).error || 'CPF inválido.' });
+    }
+    if (companyCnpj.trim() && !validateCNPJ(companyCnpj).valid) {
+      issues.push({ step: 1, message: validateCNPJ(companyCnpj).error || 'CNPJ inválido.' });
+    }
+    if (companyRg.trim() && !validateRG(companyRg).valid) {
+      issues.push({ step: 1, message: validateRG(companyRg).error || 'RG inválido.' });
     }
     if (units.length === 0) {
       issues.push({ step: 2, message: 'Cadastre ao menos uma unidade de atendimento.' });
@@ -797,6 +826,10 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
       await api.completeOnboarding({
         businessNiche,
         companyName: companyName.trim(),
+        legalName: legalName.trim(),
+        cpf: companyCpf.trim(),
+        cnpj: companyCnpj.trim(),
+        rg: companyRg.trim(),
         whatsappNumber: whatsappNumber.trim(),
         agentName: agentName.trim() || 'Clara IA',
         agentTone,
@@ -1087,6 +1120,112 @@ export function OnboardingWizardScreen({ mandatory = false }: { mandatory?: bool
                       <option value="Direto">Direto</option>
                     </select>
                   </div>
+                </div>
+              </div>
+
+              {/* Fiscal & Identity documents (PJ + PF separated cleanly) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    CNPJ (Pessoa Jurídica)
+                  </label>
+                  <input
+                    type="text"
+                    value={companyCnpj}
+                    onChange={(e) => {
+                      setCompanyCnpj(formatCNPJ(e.target.value));
+                      if (docErrors.cnpj) setDocErrors((prev) => ({ ...prev, cnpj: undefined }));
+                    }}
+                    onBlur={() => {
+                      if (!companyCnpj.trim()) {
+                        setDocErrors((prev) => ({ ...prev, cnpj: undefined }));
+                        return;
+                      }
+                      const res = validateCNPJ(companyCnpj);
+                      setDocErrors((prev) => ({ ...prev, cnpj: res.valid ? undefined : res.error }));
+                    }}
+                    placeholder="00.000.000/0000-00"
+                    className={`w-full px-3 py-2 rounded-lg border bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white ${
+                      docErrors.cnpj
+                        ? 'border-rose-400 focus:border-rose-500'
+                        : 'border-slate-200 dark:border-slate-700'
+                    }`}
+                  />
+                  {docErrors.cnpj && (
+                    <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">{docErrors.cnpj}</p>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Razão Social (se PJ)
+                  </label>
+                  <input
+                    type="text"
+                    value={legalName}
+                    onChange={(e) => setLegalName(e.target.value)}
+                    placeholder="Ex.: Sorriso Prime Odontologia Ltda"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    CPF do Responsável (PF)
+                  </label>
+                  <input
+                    type="text"
+                    value={companyCpf}
+                    onChange={(e) => {
+                      setCompanyCpf(formatCPF(e.target.value));
+                      if (docErrors.cpf) setDocErrors((prev) => ({ ...prev, cpf: undefined }));
+                    }}
+                    onBlur={() => {
+                      if (!companyCpf.trim()) {
+                        setDocErrors((prev) => ({ ...prev, cpf: undefined }));
+                        return;
+                      }
+                      const res = validateCPF(companyCpf);
+                      setDocErrors((prev) => ({ ...prev, cpf: res.valid ? undefined : res.error }));
+                    }}
+                    placeholder="000.000.000-00"
+                    className={`w-full px-3 py-2 rounded-lg border bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white ${
+                      docErrors.cpf
+                        ? 'border-rose-400 focus:border-rose-500'
+                        : 'border-slate-200 dark:border-slate-700'
+                    }`}
+                  />
+                  {docErrors.cpf && (
+                    <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">{docErrors.cpf}</p>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    RG (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={companyRg}
+                    onChange={(e) => {
+                      setCompanyRg(e.target.value.toUpperCase());
+                      if (docErrors.rg) setDocErrors((prev) => ({ ...prev, rg: undefined }));
+                    }}
+                    onBlur={() => {
+                      if (!companyRg.trim()) {
+                        setDocErrors((prev) => ({ ...prev, rg: undefined }));
+                        return;
+                      }
+                      const res = validateRG(companyRg);
+                      setDocErrors((prev) => ({ ...prev, rg: res.valid ? undefined : res.error }));
+                    }}
+                    placeholder="Ex.: 12.345.678-X"
+                    className={`w-full px-3 py-2 rounded-lg border bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white ${
+                      docErrors.rg
+                        ? 'border-rose-400 focus:border-rose-500'
+                        : 'border-slate-200 dark:border-slate-700'
+                    }`}
+                  />
+                  {docErrors.rg && (
+                    <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">{docErrors.rg}</p>
+                  )}
                 </div>
               </div>
 
