@@ -1329,7 +1329,8 @@ function isAutomationDbUnavailableError(err: unknown): boolean {
 }
 
 function scheduleNextAutomationTick(delayMs: number) {
-  const safeDelay = Math.max(30_000, Math.min(delayMs, DEFAULT_AUTOMATION_IDLE_POLL_MS));
+  const maxDelay = Math.max(DEFAULT_AUTOMATION_IDLE_POLL_MS, AUTOMATION_ERROR_BACKOFF_MS);
+  const safeDelay = Math.max(30_000, Math.min(delayMs, maxDelay));
   const targetAt = Date.now() + safeDelay;
   if (automationSchedulerHandle) clearTimeout(automationSchedulerHandle);
   automationNextWakeAt = targetAt;

@@ -536,7 +536,8 @@ function isDbConnectionOrQuotaError(err: unknown): boolean {
 }
 
 function scheduleNextReminderTick(delayMs: number): void {
-  const safeDelay = Math.max(30_000, Math.min(delayMs, DEFAULT_REMINDER_IDLE_POLL_MS));
+  const maxDelay = Math.max(DEFAULT_REMINDER_IDLE_POLL_MS, REMINDER_ERROR_BACKOFF_MS);
+  const safeDelay = Math.max(30_000, Math.min(delayMs, maxDelay));
   const targetAt = Date.now() + safeDelay;
   if (reminderTimer) clearTimeout(reminderTimer);
   reminderNextWakeAt = targetAt;
